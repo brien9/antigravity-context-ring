@@ -200,6 +200,8 @@ export function processTrajectorySteps(steps = [], options = {}) {
 
   let estimationDeltaSinceSnapshot = 0;
   let toolCallOutputsSinceSnapshot = 0;
+  let hasPlannerResponse = false;
+  let hasSystemMessage = false;
 
   const updateCompressionState = (currentInputTotal, currentModel = '', currentStepIndex = -1) => {
     if (!Number.isFinite(currentInputTotal) || currentInputTotal <= 0) {
@@ -366,12 +368,14 @@ export function processTrajectorySteps(steps = [], options = {}) {
 
     // 1b. 系统消息步骤增量估算（Swarm Worker 初始 brief / 留言板唤醒 / 侧边提问前缀）
     if (stepType === StepType.SYSTEM_MESSAGE) {
+      hasSystemMessage = true;
       const text = parseSystemMessageText(step);
       estimationDeltaSinceSnapshot += estimateTokensFromText(text);
     }
 
     // 2. Planner 步骤增量估算
     if (stepType === StepType.PLANNER_RESPONSE) {
+      hasPlannerResponse = true;
       const text = parsePlannerResponseText(step);
       estimationDeltaSinceSnapshot += estimateTokensFromText(text);
     }
@@ -496,7 +500,48 @@ export function processTrajectorySteps(steps = [], options = {}) {
     };
   }
 
-  // 优先级 2：托底估算（会话刚开启尚未形成 checkpoint / usage snapshot）
+  // 优先级 2a：新会话首轮刚发出 USER_INPUT、模型尚未回复且尚无权威 modelUsage 快照时，
+  // 不再用 10K + 字数猜一个偏低数值，直接返回中性等待态（awaitingSnapshot）等待首轮真实账单落地
+  const isInitialUserTurnAwaitingUsage =
+    !hasPlannerResponse &&
+    !hasSystemMessage &&
+    toolCallOutputsSinceSnapshot === 0 &&
+    !isTruncated &&
+    !isUnknownModel &&
+    stepCount <= 2 &&
+    latestUserInputIndex >= 0;
+
+  if (isInitialUserTurnAwaitingUsage) {
+    return {
+      ready: false,
+      awaitingSnapshot: true,
+      contextUsed: 0,
+      contextLimit,
+      usageRatio: 0,
+      model: effectiveCapacityModel,
+      selectedModel: selectedModel || effectiveCapacityModel,
+      executionModel: executionModel || effectiveCapacityModel,
+      checkpointModel: '',
+      isEstimated: false,
+      compressionDetected,
+      compressionDrop,
+      isOverLimit: false,
+      source: 'awaiting-snapshot',
+      stepCount,
+      lastStepIndex,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      isUnknownModel,
+      isTruncated,
+      isWindowed,
+      totalSteps,
+      windowStartStep,
+    };
+  }
+
+  // 优先级 2b：非首轮纯用户输入场景（如 Swarm Worker SYSTEM_MESSAGE、多步/截断/无快照兜底轨迹）保留估算兼容
   const estimatedUsed = SYSTEM_PROMPT_OVERHEAD + toolCallOutputsSinceSnapshot + estimationDeltaSinceSnapshot;
   const ratio = contextLimit > 0 ? estimatedUsed / contextLimit : 0;
 

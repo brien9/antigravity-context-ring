@@ -25,7 +25,7 @@ test('场景 1: 新会话开始，数据从无到有 (中性空心状态过渡�
   assert.equal(unreadyView.usedK, '—');
   assert.equal(unreadyView.tooltip, '暂无上下文数据');
 
-  // 用户刚发出第一条输入
+  // 用户刚发出第一条输入且尚未产出权威 modelUsage 快照：保持中性等待态，不再用 10K 瞎猜托底
   const initialSteps = [
     {
       type: StepType.USER_INPUT,
@@ -34,9 +34,32 @@ test('场景 1: 新会话开始，数据从无到有 (中性空心状态过渡�
   ];
   const initialResult = processTrajectorySteps(initialSteps, { fallbackModel: 'MODEL_PLACEHOLDER_M318' });
   const initialView = formatContextResult(initialResult);
-  assert.equal(initialView.ready, true);
-  assert.ok(initialView.used > 0);
-  assert.ok(initialView.tooltip.includes('上下文已使用'));
+  assert.equal(initialView.ready, false);
+  assert.equal(initialView.awaitingSnapshot, true);
+  assert.equal(initialView.used, 0);
+  assert.ok(initialView.tooltip.includes('等待首轮上下文账单'));
+
+  // 首个权威快照落地后立即切换为精确就绪态
+  const settledSteps = [
+    ...initialSteps,
+    {
+      type: StepType.CHECKPOINT,
+      metadata: {
+        modelUsage: {
+          model: 'MODEL_PLACEHOLDER_M318',
+          inputTokens: 20_700,
+          outputTokens: 800,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        }
+      }
+    }
+  ];
+  const settledResult = processTrajectorySteps(settledSteps, { fallbackModel: 'MODEL_PLACEHOLDER_M318' });
+  const settledView = formatContextResult(settledResult);
+  assert.equal(settledView.ready, true);
+  assert.equal(settledView.used, 21_500);
+  assert.ok(settledView.tooltip.includes('上下文已使用'));
 });
 
 test('场景 2: 多轮对话 Token 持续增长', () => {

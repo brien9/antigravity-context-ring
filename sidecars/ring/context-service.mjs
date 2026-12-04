@@ -494,34 +494,39 @@ function formatK(tokens) {
  */
 export function formatContextResult(calc) {
   if (!calc || !calc.ready) {
+    const isAwaiting = Boolean(calc?.awaitingSnapshot);
+    const limit = (typeof calc?.contextLimit === 'number' && Number.isFinite(calc.contextLimit) && calc.contextLimit > 0)
+      ? calc.contextLimit
+      : 256_000;
     return {
       ready: false,
+      awaitingSnapshot: isAwaiting,
       used: 0,
-      limit: 256_000,
+      limit,
       ratio: 0,
       usedK: '—',
-      limitK: '—',
+      limitK: isAwaiting ? formatK(limit) : '—',
       percent: '—',
-      tooltip: '暂无上下文数据',
+      tooltip: isAwaiting ? `等待首轮上下文账单 · 上限 ${formatK(limit)}` : '暂无上下文数据',
       isEstimated: false,
-      source: 'none',
+      source: isAwaiting ? 'awaiting-snapshot' : 'none',
       compressionDetected: false,
       compressionDrop: 0,
       isOverLimit: false,
-      selectedModel: '',
-      executionModel: '',
+      selectedModel: calc?.selectedModel || calc?.model || '',
+      executionModel: calc?.executionModel || '',
       checkpointModel: '',
-      stepCount: 0,
-      lastStepIndex: -1,
+      stepCount: calc?.stepCount || 0,
+      lastStepIndex: calc?.lastStepIndex ?? -1,
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
-      isUnknownModel: false,
-      isTruncated: false,
-      isWindowed: false,
-      totalSteps: 0,
-      windowStartStep: 0,
+      isUnknownModel: !!calc?.isUnknownModel,
+      isTruncated: !!calc?.isTruncated,
+      isWindowed: !!calc?.isWindowed,
+      totalSteps: calc?.totalSteps || calc?.stepCount || 0,
+      windowStartStep: calc?.windowStartStep || 0,
       modelLimits: Object.fromEntries(dynamicModelCatalog.limits),
     };
   }
@@ -1374,6 +1379,10 @@ export async function getContextSnapshot(conversationId = null, force = false, o
           time: Date.now()
         });
         setSessionLsBinding(resolvedNormCid, lsRef.current);
+      } else if (result && result.awaitingSnapshot) {
+        result.cid = targetCascadeId;
+        result.conversationId = targetCascadeId;
+        setSessionLsBinding(resolvedNormCid, lsRef.current);
       }
       return result;
     };
@@ -1655,6 +1664,10 @@ export async function getContextSnapshot(conversationId = null, force = false, o
           modelSig,
           time: Date.now()
         });
+        setSessionLsBinding(resolvedNormCid, lsRef.current);
+      } else if (result && result.awaitingSnapshot) {
+        result.cid = targetCascadeId;
+        result.conversationId = targetCascadeId;
         setSessionLsBinding(resolvedNormCid, lsRef.current);
       }
       return result;

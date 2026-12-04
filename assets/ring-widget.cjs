@@ -1684,7 +1684,8 @@ function installAgContextRingWidget() {
         const state = provider.getState();
         if (state && (state.conversationId?.toLowerCase() === cid.toLowerCase())) {
           const steps = state.trajectorySlice?.totalStepsLength || (Array.isArray(state.turns) ? state.turns.length : 0);
-          if (steps > 0) {
+          // 仅对多步历史冷会话 (steps >= 3) 提供 0ms 校准占位；新会话首轮 (steps <= 2) 不瞎猜，保持中性等待态
+          if (steps >= 3) {
             const triggerEl = modelEl || targetBox?.querySelector?.('[data-testid="model-selector-trigger"],button[aria-label*="选择模型"],button[aria-label*="Select model"]') || null;
             const limit = inferClientModelLimit(extractPaneModelHint(targetBox, modelEl), triggerEl);
             const limitK = (limit / 1000).toFixed(1) + 'K';
@@ -1753,6 +1754,7 @@ function installAgContextRingWidget() {
 
     if (!force && currentData &&
         currentData.ready === data.ready &&
+        currentData.awaitingSnapshot === data.awaitingSnapshot &&
         currentData.source === data.source &&
         currentData.ratio === data.ratio &&
         currentData.used === data.used &&
@@ -1787,6 +1789,15 @@ function installAgContextRingWidget() {
       bar.style.stroke = '#94a3b8';
       bar.style.opacity = '0.55';
       tooltipText.textContent = data.tooltip || '正在同步上下文进度...';
+      return;
+    }
+
+    if (!data.ready && data.awaitingSnapshot) {
+      inst.currentData = data;
+      bar.style.strokeDashoffset = `${C}`;
+      ringEl.classList.add('unready');
+      bar.style.opacity = '0';
+      tooltipText.textContent = data.tooltip || '等待首轮上下文账单...';
       return;
     }
 
@@ -1922,10 +1933,10 @@ function installAgContextRingWidget() {
             updatePaneView(inst, fiberEst);
           } else {
             updatePaneView(inst, {
-              ready: true,
-              isPending: true,
-              ratio: 0.15,
-              tooltip: '正在同步上下文进度...'
+              ready: false,
+              awaitingSnapshot: true,
+              source: 'awaiting-snapshot',
+              tooltip: '等待首轮上下文账单...'
             });
           }
         }
@@ -1998,10 +2009,14 @@ function installAgContextRingWidget() {
         updatePaneView(inst, getCachedSnapshot(cid) || data);
       } else if (fiberAuth && !isCidMismatch) {
         inst.consecutiveFailures = 0;
-        if (!usedFiberCooldown) {
+        if (!usedFiberCooldown && (!data || !data.awaitingSnapshot)) {
           inst.rpcCooldownUntil = Date.now() + 60000;
         }
         updatePaneView(inst, getCachedSnapshot(cid) || fiberAuth);
+      } else if (data && data.awaitingSnapshot && !isCidMismatch) {
+        // 服务端正常在线，仅首轮尚未产生权威 modelUsage 账单：保持中性等待态，绝不计为离线失败
+        inst.consecutiveFailures = 0;
+        updatePaneView(inst, data);
       } else {
         inst.consecutiveFailures++;
         const isCurrentDataValid = inst.currentData &&
@@ -2337,10 +2352,10 @@ function installAgContextRingWidget() {
               updatePaneView(inst, fiberEst, true);
             } else {
               updatePaneView(inst, {
-                ready: true,
-                isPending: true,
-                ratio: 0.15,
-                tooltip: '正在同步上下文进度...'
+                ready: false,
+                awaitingSnapshot: true,
+                source: 'awaiting-snapshot',
+                tooltip: '等待首轮上下文账单...'
               }, true);
             }
           }
