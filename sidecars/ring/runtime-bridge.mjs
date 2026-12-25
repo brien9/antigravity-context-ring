@@ -36,9 +36,38 @@ function jsonGet(port, path) {
 }
 
 /**
+ * 校验目标页面 URL 或 ExecutionContext Origin 是否属于受信任的 Antigravity 工作台来源
+ * 仅允许本机回环 http(s)://127.0.0.1|localhost|[::1] 及本地应用协议 (vscode-file:/file:/app:/antigravity:)，
+ * 拒绝外部公网页面 (如 https://example.com) 及占位页/扩展页/沙箱页。
+ */
+export function isTrustedWorkbenchUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (/^(?:data:|about:|devtools:|chrome-error:|chrome-extension:|chrome:|plugin:|blob:|javascript:|view-source:)/i.test(trimmed)) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === 'vscode-file:' || protocol === 'file:' || protocol === 'app:' || protocol === 'antigravity:') {
+    return true;
+  }
+  if (protocol === 'http:' || protocol === 'https:') {
+    const host = parsed.hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  }
+  return false;
+}
+
+/**
  * 判定 CDP Target 是否为可安全注入插件的真实应用页面
- * 过滤宿主冷启动 Splash / 暗色背景占位页 (data:text/html,...)、about:blank、devtools:、chrome-extension:、plugin: 等非工作台页面，
- * 防止占位页误注入抢占连接数并提前终结 500ms 冷启动快频探测定时器。
+ * 过滤宿主冷启动 Splash / 暗色背景占位页 (data:text/html,...)、about:blank、devtools:、chrome-extension:、plugin: 以及外部公网 https:// 页面，
+ * 防止占位页误注入抢占连接数、或向第三方页面暴露 Sidecar 通信桥接。
  * 兼容单测中未提供 url 字段的 Mock Target。
  */
 export function isInjectablePageTarget(target) {
@@ -46,10 +75,7 @@ export function isInjectablePageTarget(target) {
     return false;
   }
   if (typeof target.url === 'string' && target.url.trim().length > 0) {
-    const rawUrl = target.url.trim();
-    if (/^(?:data:|about:blank|devtools:|chrome-error:|chrome-extension:|plugin:)/i.test(rawUrl)) {
-      return false;
-    }
+    return isTrustedWorkbenchUrl(target.url);
   }
   return true;
 }
@@ -94,6 +120,67 @@ export class CdpConnection {
     this.closed = false;
     this.onContextCreated = typeof options?.onContextCreated === 'function' ? options.onContextCreated : null;
     this.lastSnapshotLog = new Map();
+    this.mainFrameId = null;
+    this.frameTreeQueried = false;
+    this.executionContexts = new Map();
+    this.contextTrackingActive = false;
+  }
+
+  setMainFrameId(frameId) {
+    if (typeof frameId === 'string' && frameId.trim()) {
+      this.mainFrameId = frameId.trim();
+      this.contextTrackingActive = true;
+    }
+  }
+
+  _isTopLevelTrustedEntry(entry) {
+    if (!entry || !entry.isDefault) return false;
+    if (entry.type && entry.type !== 'default') return false;
+    if (this.mainFrameId && entry.frameId !== this.mainFrameId) {
+      return false;
+    }
+    if (entry.origin) {
+      if (entry.origin === 'null' || !isTrustedWorkbenchUrl(entry.origin)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  _recordExecutionContext(context) {
+    if (!context || typeof context.id !== 'number') return false;
+    this.contextTrackingActive = true;
+    const auxData = context.auxData && typeof context.auxData === 'object' ? context.auxData : null;
+    const entry = {
+      id: context.id,
+      frameId: typeof auxData?.frameId === 'string' ? auxData.frameId : null,
+      isDefault: auxData ? auxData.isDefault !== false : true,
+      type: typeof auxData?.type === 'string' ? auxData.type : 'default',
+      origin: typeof context.origin === 'string' ? context.origin.trim() : ''
+    };
+    this.executionContexts.set(context.id, entry);
+    return this._isTopLevelTrustedEntry(entry);
+  }
+
+  isTrustedExecutionContext(executionContextId) {
+    // 单测直接构造未建立 CDP 上下文追踪的实例时保持兼容
+    if (!this.contextTrackingActive) {
+      return true;
+    }
+    if (typeof executionContextId !== 'number') return false;
+    const entry = this.executionContexts.get(executionContextId);
+    if (!entry) return false;
+    return this._isTopLevelTrustedEntry(entry);
+  }
+
+  getTopLevelContextId() {
+    let latest = null;
+    for (const entry of this.executionContexts.values()) {
+      if (this._isTopLevelTrustedEntry(entry)) {
+        latest = entry.id;
+      }
+    }
+    return latest;
   }
 
   async open() {
@@ -110,12 +197,18 @@ export class CdpConnection {
             else item.resolve(msg.result || {});
           }
         } else if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === BINDING) {
-          this.handleBinding(msg.params);
+          void this.handleBinding(msg.params).catch(() => {});
         } else if (msg.method === 'Runtime.executionContextCreated') {
-          const auxData = msg.params?.context?.auxData;
-          if (!auxData || auxData.isDefault !== false) {
+          const isTopTrusted = this._recordExecutionContext(msg.params?.context);
+          if (isTopTrusted) {
             try { this.onContextCreated?.(msg.params?.context); } catch {}
           }
+        } else if (msg.method === 'Runtime.executionContextDestroyed') {
+          if (typeof msg.params?.executionContextId === 'number') {
+            this.executionContexts.delete(msg.params.executionContextId);
+          }
+        } else if (msg.method === 'Runtime.executionContextsCleared') {
+          this.executionContexts.clear();
         }
       } catch {}
     });
@@ -165,34 +258,58 @@ export class CdpConnection {
   }
 
   async handleBinding(params) {
-    if (this.closed) return;
+    if (this.closed || !params || typeof params !== 'object') return;
+    if (!this.isTrustedExecutionContext(params.executionContextId)) return;
+
     let payload;
     try {
-      payload = JSON.parse(params.payload);
+      payload = typeof params.payload === 'string' ? JSON.parse(params.payload) : null;
     } catch {
       return;
     }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return;
+    }
 
-    const { id, type, input } = payload;
+    const { id, type } = payload;
+    if ((typeof id !== 'string' || !id) && typeof id !== 'number') {
+      return;
+    }
+    const input = (payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input))
+      ? payload.input
+      : null;
+
     let result = { ready: false };
 
     if (type === 'snapshot') {
-      const reqCid = input?.conversationId || null;
-      const force = !!input?.force;
-      const calcOptions = {};
-      if (typeof input?.selectedModel === 'string' && input.selectedModel) {
-        calcOptions.selectedModel = input.selectedModel;
+      const rawCid = input?.conversationId;
+      if (rawCid !== undefined && rawCid !== null && typeof rawCid !== 'string') {
+        result = { ready: false, error: 'invalid-conversation-id' };
+      } else {
+        const reqCid = (typeof rawCid === 'string' && rawCid.trim()) ? rawCid : null;
+        const force = !!input?.force;
+        const calcOptions = {};
+        if (typeof input?.selectedModel === 'string' && input.selectedModel) {
+          calcOptions.selectedModel = input.selectedModel;
+        }
+        if (typeof input?.fallbackModel === 'string' && input.fallbackModel) {
+          calcOptions.fallbackModel = input.fallbackModel;
+        }
+        try {
+          const snapshot = await getContextSnapshot(reqCid, force, calcOptions);
+          if (this.closed) return;
+          // 浅拷贝后再补充 cid/conversationId，避免原地修改 context-service 内存缓存中的共享快照引用
+          result = (snapshot && typeof snapshot === 'object') ? { ...snapshot } : { ready: false };
+          if (reqCid) {
+            result.cid = reqCid;
+            result.conversationId = result.conversationId || reqCid;
+          }
+        } catch {
+          if (this.closed) return;
+          result = { ready: false, error: 'snapshot-error' };
+        }
+        this._logSnapshotResult(reqCid, force, result);
       }
-      if (typeof input?.fallbackModel === 'string' && input.fallbackModel) {
-        calcOptions.fallbackModel = input.fallbackModel;
-      }
-      result = await getContextSnapshot(reqCid, force, calcOptions);
-      if (this.closed) return;
-      if (reqCid) {
-        result.cid = reqCid;
-        result.conversationId = result.conversationId || reqCid;
-      }
-      this._logSnapshotResult(reqCid, force, result);
     }
 
     if (this.closed) return;
@@ -388,8 +505,11 @@ export class RuntimeBridgeManager {
         }
       } while (this.syncPending && this.running && this.generation === currentGen);
     } finally {
-      this.syncInFlight = false;
-      this.targetInspectionInFlight = false;
+      // 仅当仍处于同一生命周期世代时才释放锁，避免旧世代异步退出时覆盖新 start() 的运行锁
+      if (this.generation === currentGen) {
+        this.syncInFlight = false;
+        this.targetInspectionInFlight = false;
+      }
     }
   }
 
@@ -450,13 +570,24 @@ export class RuntimeBridgeManager {
             return;
           }
 
-          await conn.command('Runtime.enable');
+          const [frameTreeRes] = await Promise.all([
+            conn.command('Page.getFrameTree').catch(() => null),
+            conn.command('Runtime.enable')
+          ]);
+          conn.frameTreeQueried = true;
           if (!this.running || this.generation !== gen) {
             conn.close();
             return;
           }
+          if (frameTreeRes?.frameTree?.frame?.id) {
+            conn.setMainFrameId(frameTreeRes.frameTree.frame.id);
+          }
 
-          await conn.command('Runtime.addBinding', { name: BINDING }).catch(() => {});
+          const topContextId = conn.getTopLevelContextId();
+          const bindingParams = typeof topContextId === 'number'
+            ? { name: BINDING, executionContextId: topContextId }
+            : { name: BINDING };
+          await conn.command('Runtime.addBinding', bindingParams).catch(() => {});
           if (!this.running || this.generation !== gen) {
             conn.close();
             return;
@@ -489,7 +620,19 @@ export class RuntimeBridgeManager {
           if (!this.running || this.generation !== gen) return;
 
           if (!checkRes?.result?.value) {
-            await conn.command('Runtime.addBinding', { name: BINDING }).catch(() => {});
+            if (!conn.mainFrameId && !conn.frameTreeQueried) {
+              conn.frameTreeQueried = true;
+              const frameTreeRes = await conn.command('Page.getFrameTree').catch(() => null);
+              if (!this.running || this.generation !== gen) return;
+              if (frameTreeRes?.frameTree?.frame?.id) {
+                conn.setMainFrameId(frameTreeRes.frameTree.frame.id);
+              }
+            }
+            const topContextId = conn.getTopLevelContextId();
+            const bindingParams = typeof topContextId === 'number'
+              ? { name: BINDING, executionContextId: topContextId }
+              : { name: BINDING };
+            await conn.command('Runtime.addBinding', bindingParams).catch(() => {});
             if (!this.running || this.generation !== gen) return;
 
             await conn.command('Runtime.evaluate', { expression: getBridgeScript(BINDING) });

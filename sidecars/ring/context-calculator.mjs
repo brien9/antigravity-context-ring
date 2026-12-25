@@ -5,6 +5,7 @@ import {
   isPlanExecutePartnerModel,
   shouldApplyRuntimeLimit,
   resolveModelFamilyKey,
+  resolveCanonicalKey,
   hasCustomLimitOverride,
 } from './model-limits.mjs';
 
@@ -203,12 +204,20 @@ export function processTrajectorySteps(steps = [], options = {}) {
   let hasPlannerResponse = false;
   let hasSystemMessage = false;
 
+  const resolveCheckpointModelKey = (model) => {
+    if (!model || typeof model !== 'string') return '';
+    const trimmed = model.trim();
+    if (!trimmed) return '';
+    const canonical = resolveCanonicalKey(trimmed, options.dynamicModelAliases);
+    return normalizeModelId(canonical || trimmed);
+  };
+
   const updateCompressionState = (currentInputTotal, currentModel = '', currentStepIndex = -1) => {
     if (!Number.isFinite(currentInputTotal) || currentInputTotal <= 0) {
       return;
     }
 
-    const normModel = normalizeModelId(currentModel);
+    const normModel = resolveCheckpointModelKey(currentModel);
 
     // 1. 初始化首个有效基准点
     if (lastCheckpointInputTokens <= 0) {

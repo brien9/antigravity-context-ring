@@ -22,5 +22,5 @@ Antigravity Context Ring is a developer tooling extension engineered for Google 
 
 ## Supported Environments
 - OS: Windows, macOS, Linux
-- Runtime: Node.js 18+
+- Runtime: Node.js 22+
 - Host: Google Antigravity Desktop App

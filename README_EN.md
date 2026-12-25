@@ -26,7 +26,7 @@
 
 ## ⚡ Quick Start
 
-Zero external dependencies. Hot-injected into running Antigravity App within seconds.
+Zero external dependencies (Node.js 22+ required for CLI and local sidecar runtime). Hot-injects within seconds if Antigravity is already running with CDP enabled; on first-time setup with Antigravity v2.33+, restart the app using the CDP flag below.
 
 > [!TIP]
 > **🤖 Agent Auto-Install (Recommended · Zero Terminal Interaction)**  
@@ -44,6 +44,13 @@ node manage.mjs install    # Universal (Recommended)
 sh ./install.sh            # macOS / Linux
 ```
 <sub>Management: `node manage.mjs status` (inspect) · `node manage.mjs uninstall` (clean rollback, resets upon host restart)</sub>
+
+> [!NOTE]
+> **🔌 Antigravity v2.33+ CDP Flag (`--remote-debugging-port=0`)**  
+> Antigravity v2.33+ disables the local Chrome DevTools Protocol (CDP) port by default. Context Ring requires `--remote-debugging-port=0` to open the local loopback CDP channel:
+> - **Windows**: The installer (`install.ps1` / `manage.mjs install`) automatically patches existing Desktop and Start Menu `Antigravity.lnk` shortcuts with `--remote-debugging-port=0`, prints every modified shortcut path, and records a marker. Restart Antigravity via the shortcut after first-time install. Uninstalling only strips `--remote-debugging-port=0` from shortcuts patched by the installer, leaving pre-existing user flags intact.
+> - **macOS**: Restart Antigravity with `open -a Antigravity --args --remote-debugging-port=0` (you may wrap this in a shell alias or launcher).
+> - **Linux**: Launch with `antigravity --remote-debugging-port=0`, or append `--remote-debugging-port=0` to the `Exec=` line of your `.desktop` entry and restart Antigravity.
 
 ---
 

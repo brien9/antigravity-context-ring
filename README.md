@@ -26,7 +26,7 @@
 
 ## ⚡ 极速安装 · Quick Start
 
-跨平台零外部依赖。若 Antigravity 正在运行，安装后数秒内自动热注入生效。
+跨平台零外部依赖（需 Node.js 22+ 运行 CLI 与本地 Sidecar）。若 Antigravity 已开启 CDP 并正在运行，安装后数秒内自动热注入生效；首次在 Antigravity v2.33+ 上安装时，请按下方 CDP 说明重启客户端。
 
 > [!TIP]
 > **🤖 Agent 自动安装（推荐 · 零终端操作）**  
@@ -44,6 +44,13 @@ node manage.mjs install    # 全平台通用（推荐）
 sh ./install.sh            # macOS / Linux
 ```
 <sub>运维管理：`node manage.mjs status`（状态检查） · `node manage.mjs uninstall`（一键干净卸载，重启宿主即恢复）</sub>
+
+> [!NOTE]
+> **🔌 Antigravity v2.33+ CDP 启动参数说明（`--remote-debugging-port=0`）**  
+> Antigravity v2.33+ 默认关闭本地 Chrome DevTools Protocol (CDP) 端口。Context Ring 需要通过 `--remote-debugging-port=0` 启用本地回环 CDP 通道：
+> - **Windows**：安装脚本（`install.ps1` / `manage.mjs install`）会自动为桌面与开始菜单中的 `Antigravity.lnk` 快捷方式补齐 `--remote-debugging-port=0` 并打印修改路径与记录标记；首次安装后通过快捷方式重启 Antigravity 即可生效。卸载时仅还原由安装器写入的快捷方式参数，保留你原本手动配置的参数。
+> - **macOS**：安装完成后请使用带参数的方式重启客户端：`open -a Antigravity --args --remote-debugging-port=0`（可封装为命令别名或快捷启动器）。
+> - **Linux**：请使用 `antigravity --remote-debugging-port=0` 启动，或在桌面启动器（`.desktop` 文件的 `Exec=` 行）中追加 `--remote-debugging-port=0` 后重启客户端。
 
 ---
 

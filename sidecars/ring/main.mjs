@@ -10,6 +10,8 @@ import { discoverLanguageServer } from './ls-discovery.mjs';
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+const PS_TIMEOUT_MS = 8000;
+const CMD_MAX_BUFFER = 10 * 1024 * 1024; // 10 MiB，防止活跃主机进程列表触发 Node 默认 1 MiB 截断
 
 /**
  * 精准识别是否为本插件的 Sidecar 守护进程
@@ -28,36 +30,46 @@ export function isContextRingProcess(commandLine, processId = null, currentPid =
   const exeMatch = strippedCmd.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/);
   const exePath = (exeMatch?.[1] || exeMatch?.[2] || exeMatch?.[3] || '').replace(/\\/g, '/').toLowerCase();
   const exeBase = exePath.split('/').pop() || '';
-  const isSupportedRuntime = /^(?:node|antigravity|electron|agy-node)(?:\.exe|\.cmd)?$/.test(exeBase);
+  const hasQuotedOrSimpleRuntime = /^(?:node|antigravity|electron|agy-node)(?:\.exe|\.cmd)?$/.test(exeBase);
+  // 兼容 macOS/Linux 下 `ps` 不对含空格可执行路径加引号的情况（如 /Users/John Doe/bin/node ...）
+  const hasUnquotedSpaceRuntime = !hasQuotedOrSimpleRuntime &&
+    /^(?:\/[^"']+\/)(?:node|antigravity|electron|agy-node)(?:\.exe|\.cmd)?(?:\s|$)/i.test(strippedCmd.replace(/\\/g, '/'));
+  const isSupportedRuntime = hasQuotedOrSimpleRuntime || hasUnquotedSpaceRuntime;
   if (!isSupportedRuntime) return false;
 
   const normalizedCmd = cmd.replace(/\\/g, '/');
+  const normalizedLower = normalizedCmd.toLowerCase();
 
   if (testTargetDir && typeof testTargetDir === 'string' && testTargetDir.trim()) {
     const normalizedTarget = testTargetDir.trim().replace(/\\/g, '/').toLowerCase();
-    if (!normalizedCmd.toLowerCase().includes(normalizedTarget)) {
+    if (!normalizedLower.includes(normalizedTarget)) {
       return false;
     }
-  } else if (normalizedCmd.toLowerCase().includes('clean_test_sandbox')) {
+  } else if (normalizedLower.includes('clean_test_sandbox')) {
     return false;
   }
 
-  const hasRingMainScript = normalizedCmd.includes('sidecars/ring/main.mjs');
-  const hasPluginDirMain = normalizedCmd.includes('antigravity-context-ring') && normalizedCmd.includes('main.mjs');
-  const hasLocalMain = /(?:^|\s)["']?[^"']*\bmain\.mjs["']?(?:\s|$)/.test(normalizedCmd);
+  const hasExactRingMain = /(?:^|\s|["'])[^"']*antigravity-context-ring\/sidecars\/ring\/main\.mjs(?:["']|\s|$)/i.test(normalizedCmd);
+  const hasRingMainScript = /(?:^|\s|["'])[^"']*sidecars\/ring\/main\.mjs(?:["']|\s|$)/i.test(normalizedCmd);
+  const hasLocalMain = /(?:^|\s)["']?[^"']*\bmain\.mjs["']?(?:\s|$)/i.test(normalizedCmd);
+  const isNodeLikeRuntime = /^(?:node|agy-node)(?:\.exe|\.cmd)?$/.test(exeBase) ||
+    /^(?:\/[^"']+\/)(?:node|agy-node)(?:\.exe|\.cmd)?(?:\s|$)/i.test(strippedCmd.replace(/\\/g, '/'));
+  const isElectronAsNode = normalizedLower.includes('electron_run_as_node') ||
+    normalizedLower.includes('sidecar_sdk') ||
+    normalizedLower.includes('register_loader.js');
 
-  // 1. 严格专属路径：明确属于 antigravity-context-ring 插件目录下的 main.mjs
-  if (hasPluginDirMain) {
-    return true;
-  }
-
-  // 2. 专属 Sidecar 参数完整独立匹配（杜绝子串碰撞如 --sidecar=antigravity-context-ring-fake）
+  // 1. 专属 Sidecar 参数完整独立匹配（杜绝子串碰撞如 --sidecar=antigravity-context-ring-fake）
   const hasExactSidecarFlag = /(?:^|\s)--sidecar=antigravity-context-ring(?:\s|$)/.test(cmd);
   if (hasExactSidecarFlag) {
-    // 验证入口为 main.mjs 或 sidecars/ring/main.mjs
     if (hasRingMainScript || hasLocalMain) {
       return true;
     }
+  }
+
+  // 2. 严格专属路径：仅当运行在 Node/agy-node 或显式 Electron-as-Node 上下文时，匹配插件目录精确入口 sidecars/ring/main.mjs，
+  //    严禁将 Antigravity IDE GUI 打开该文件（如 Antigravity.exe ...\antigravity-context-ring\sidecars\ring\main.mjs）误判为 Sidecar
+  if (hasExactRingMain && (isNodeLikeRuntime || isElectronAsNode)) {
+    return true;
   }
 
   return false;
@@ -82,6 +94,23 @@ export function isAntigravityHostCommandLine(commandLine, processId = null, curr
   return true;
 }
 
+/**
+ * 精准判断 POSIX 进程命令行是否由 Antigravity 宿主可执行文件启动
+ * 排除仅在参数中出现 "antigravity" 的无关进程（如 language_server --override_ide_name antigravity、编辑器/终端等）
+ */
+export function isPosixAntigravityHostExecutable(commandLine) {
+  if (!commandLine || typeof commandLine !== 'string') return false;
+  const lower = commandLine.trim().replace(/\\/g, '/').toLowerCase();
+  if (!lower) return false;
+  if (lower.includes('language_server')) return false;
+  if (/antigravity\.app\/contents\//i.test(lower)) return true;
+  const stripped = lower.replace(/^(?:[a-z_][a-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, '');
+  const exeMatch = stripped.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/);
+  const exePath = exeMatch?.[1] || exeMatch?.[2] || exeMatch?.[3] || '';
+  const exeBase = exePath.split('/').pop() || '';
+  return exeBase === 'antigravity' || exeBase === 'antigravity-bin' || exeBase.startsWith('antigravity-');
+}
+
 export async function cleanOrphanInstances() {
   const testTargetDir = (process.env.AGY_TEST_TARGET_DIR || '').trim();
   if (process.platform === 'win32') {
@@ -89,21 +118,31 @@ export async function cleanOrphanInstances() {
       const targetFilter = testTargetDir
         ? `$normTarget = '${testTargetDir.replace(/\\/g, '/').replace(/'/g, "''").toLowerCase()}'; if ($cmd.Replace('\\', '/').ToLower().IndexOf($normTarget) -lt 0) { return $false }; `
         : `if ($cmd.Replace('\\', '/').ToLower().IndexOf('clean_test_sandbox') -ge 0) { return $false }; `;
-      // 严格白名单：覆盖 node.exe 与 Antigravity.exe (ELECTRON_RUN_AS_NODE)；仅匹配专属插件参数或路径，绝不误伤宿主 GUI
-      const psCmd = `Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'Antigravity.exe'" | Where-Object { ` +
+      // 严格白名单：仅允许专属 --sidecar=antigravity-context-ring 或 Node/ELECTRON_RUN_AS_NODE + 精确插件入口路径，绝不误杀 Antigravity IDE GUI
+      const psCmd = `Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'Antigravity.exe' OR Name = 'agy-node.exe' OR Name = 'electron.exe'" | Where-Object { ` +
         `$cmd = $_.CommandLine; ` +
         `if ([string]::IsNullOrWhiteSpace($cmd)) { return $false }; ` +
         targetFilter +
         `$hasFlag = ($cmd -match '(?:^|\\s)--sidecar=antigravity-context-ring(?:\\s|$)'); ` +
-        `$hasPath = ($cmd -match 'antigravity-context-ring' -and $cmd -match 'main\\.mjs'); ` +
-        `$hasRingMain = ($cmd -match 'sidecars[\\\\/]ring[\\\\/]main\\.mjs' -or $cmd -match 'main\\.mjs'); ` +
-        `(($hasFlag -and $hasRingMain) -or $hasPath) -and ($_.ProcessId -ne ${process.pid}) ` +
+        `$hasExactRingMain = ($cmd -match '(?:^|\\s|["''])[^"'']*antigravity-context-ring[\\\\/]sidecars[\\\\/]ring[\\\\/]main\\.mjs(?:["'']|\\s|$)'); ` +
+        `$hasLocalMain = ($cmd -match '(?:^|\\s|["''\\\\/])main\\.mjs(?:["'']|\\s|$)'); ` +
+        `$isNodeRuntime = ($_.Name -ieq 'node.exe' -or $_.Name -ieq 'agy-node.exe'); ` +
+        `$isElectronAsNode = ($cmd -match 'ELECTRON_RUN_AS_NODE' -or $cmd -match 'sidecar_sdk' -or $cmd -match 'register_loader\\.js'); ` +
+        `((($hasFlag -and ($hasExactRingMain -or $hasLocalMain)) -or ($hasExactRingMain -and ($isNodeRuntime -or $isElectronAsNode))) -and ($_.ProcessId -ne ${process.pid})) ` +
         `} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
-      await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', psCmd]);
+      await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
+        encoding: 'utf8',
+        timeout: PS_TIMEOUT_MS,
+        maxBuffer: CMD_MAX_BUFFER
+      });
     } catch {}
   } else {
     try {
-      const { stdout } = await execFileAsync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 5000 });
+      const { stdout } = await execFileAsync('ps', ['-axww', '-o', 'pid=,command='], {
+        encoding: 'utf8',
+        timeout: 5000,
+        maxBuffer: CMD_MAX_BUFFER
+      });
       for (const line of stdout.split('\n')) {
         const match = line.trim().match(/^(\d+)\s+(.+)$/);
         if (match) {
@@ -126,7 +165,11 @@ export async function scanHostPids() {
   if (process.platform === 'win32') {
     try {
       const psCmd = `Get-CimInstance Win32_Process -Filter "Name = 'Antigravity.exe'" -ErrorAction Stop | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
-      const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', psCmd]);
+      const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
+        encoding: 'utf8',
+        timeout: PS_TIMEOUT_MS,
+        maxBuffer: CMD_MAX_BUFFER
+      });
       const raw = stdout.trim();
       if (!raw || raw === 'null') return new Set();
       const parsed = JSON.parse(raw);
@@ -143,34 +186,47 @@ export async function scanHostPids() {
       try {
         // WMI 降级分支：仅采集拥有可见主窗口句柄的宿主 GUI 进程，防止将无窗口的 ELECTRON_RUN_AS_NODE Sidecar 孤儿（如 swarm_board）误判为宿主
         const psFallback = `Get-Process antigravity -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne ${process.pid} } | Select-Object -ExpandProperty Id`;
-        const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-Command', psFallback]);
+        const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-Command', psFallback], {
+          encoding: 'utf8',
+          timeout: PS_TIMEOUT_MS,
+          maxBuffer: CMD_MAX_BUFFER
+        });
         const pids = stdout.trim().split(/\r?\n/).map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0 && n !== process.pid);
         return new Set(pids);
       } catch {}
     }
   } else {
     try {
-      const { stdout } = await execFileAsync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 3000 });
+      const { stdout } = await execFileAsync('ps', ['-axww', '-o', 'pid=,command='], {
+        encoding: 'utf8',
+        timeout: 3000,
+        maxBuffer: CMD_MAX_BUFFER
+      });
       const pids = [];
       for (const line of stdout.split('\n')) {
         const match = line.trim().match(/^(\d+)\s+(.+)$/);
         if (!match) continue;
         const pid = parseInt(match[1], 10);
         const cmd = match[2];
-        if (Number.isInteger(pid) && pid > 0 && cmd.toLowerCase().includes('antigravity') && isAntigravityHostCommandLine(cmd, pid, process.pid)) {
+        if (Number.isInteger(pid) && pid > 0 && isPosixAntigravityHostExecutable(cmd) && isAntigravityHostCommandLine(cmd, pid, process.pid)) {
           pids.push(pid);
         }
       }
       return new Set(pids);
     } catch {
       try {
-        const { stdout } = await execFileAsync('pgrep', ['-f', '-i', 'antigravity'], { encoding: 'utf8', timeout: 3000 });
+        const { stdout } = await execFileAsync('pgrep', ['-f', '-i', 'antigravity'], { encoding: 'utf8', timeout: 3000, maxBuffer: CMD_MAX_BUFFER });
         const rawPids = stdout.trim().split(/\s+/).map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0 && n !== process.pid);
         const verifiedPids = [];
         for (const pid of rawPids) {
           try {
-            const { stdout: cmdOut } = await execFileAsync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 1500 });
-            if (isAntigravityHostCommandLine(cmdOut.trim(), pid, process.pid)) {
+            const { stdout: cmdOut } = await execFileAsync('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
+              encoding: 'utf8',
+              timeout: 1500,
+              maxBuffer: CMD_MAX_BUFFER
+            });
+            const trimmedCmd = cmdOut.trim();
+            if (isPosixAntigravityHostExecutable(trimmedCmd) && isAntigravityHostCommandLine(trimmedCmd, pid, process.pid)) {
               verifiedPids.push(pid);
             }
           } catch {}
@@ -200,6 +256,7 @@ export function startHostWatchdog(shutdown) {
 
   const isTimerStopped = () => !timer || Boolean(timer._destroyed);
 
+  watchdogBusy = true;
   scanHostPids().then(pids => {
     if (isTimerStopped()) return;
     localHostPids = pids;
@@ -207,7 +264,9 @@ export function startHostWatchdog(shutdown) {
       localHostEverDiscovered = true;
       console.log(`[ContextRing] Bound to Antigravity host (PIDs: ${Array.from(localHostPids).join(', ')})`);
     }
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => {
+    watchdogBusy = false;
+  });
 
   timer = setInterval(async () => {
     if (watchdogBusy) return;
@@ -315,6 +374,9 @@ async function main() {
   watchdog = startHostWatchdog(shutdown);
   void bgBootstrapPromise;
 
+  process.on('unhandledRejection', (reason) => {
+    console.error('[ContextRing] Unhandled promise rejection (caught by safety handler):', reason);
+  });
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

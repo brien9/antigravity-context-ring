@@ -379,10 +379,10 @@ var __agRingCacheModule = (function() {
       return 80000;
     }
 
-    // 3. Legacy M26 / M35 / Claude 4 系列 (160K)
+    // 3. Legacy M26 / M35 / Claude 4 / 3.7 / 3.5 系列 (160K)
     if (
       /(?:^|[^a-z0-9])m(?:26|35)(?=$|[^0-9])/.test(lower) ||
-      /(?:^|[^a-z0-9])claude(?:[-_\s]+(?:opus|sonnet|haiku))?[-_\s]+4(?:\.[0-9]+)?(?=$|[^0-9.])/.test(lower)
+      /(?:^|[^a-z0-9])claude(?:[-_\s]+(?:opus|sonnet|haiku))?[-_\s]+(?:4(?:\.[0-9]+)?|3[-._][57])(?=$|[^0-9.])/.test(lower)
     ) {
       return 160000;
     }
@@ -927,7 +927,7 @@ function installAgContextRingWidget() {
       limitK,
       isOverLimit,
       compressionDetected: !!parentSnap.compressionDetected,
-      compressionSaved: parentSnap.compressionSaved || 0,
+      compressionDrop: parentSnap.compressionDrop || 0,
       tooltip: `将继承主会话 · ${pct} · ${usedK} / ${limitK}${statusSuffix}`,
       isDraft: false
     };
@@ -1230,6 +1230,11 @@ function installAgContextRingWidget() {
       return GUID.test(id || '') ? id.toLowerCase() : null;
     };
 
+    const isAuxSubpane = isAuxSubpaneComposer(box);
+    const subpaneRoot = isAuxSubpane
+      ? (box.closest?.('[data-media-drop-scope="subpane"]') || box.closest?.('[data-side-panel-composer]')?.parentElement || null)
+      : null;
+
     let scope = box;
     let hops = 0;
     while (scope && scope !== document.body && scope !== document.documentElement) {
@@ -1237,17 +1242,23 @@ function installAgContextRingWidget() {
       if (scope.matches?.('[data-testid="conversation-view"]')) {
         const id = readId(scope);
         if (id) return id;
+        // 主会话窗格止步于自身 conversation-view 边界，防止继续爬升至共享根节点误抓其他分屏 ID
+        if (!isAuxSubpane) break;
       }
       if (scope.hasAttribute?.('data-cascade-id')) {
         const id = readId(scope);
         if (id) return id;
       }
-      // 兼容右侧 subagentView：其 [data-testid="subagent-tab-conversation"][data-cascade-id] 为 [data-side-panel-composer] 的同级兄弟节点
-      const subagentConv = scope.querySelector?.('[data-testid="subagent-tab-conversation"][data-cascade-id]');
-      if (subagentConv) {
-        const id = readId(subagentConv);
-        if (id) return id;
+      // 仅在右侧 subagentView 辅助子窗格自身边界内查找同级兄弟 [data-testid="subagent-tab-conversation"][data-cascade-id]，
+      // 防止主窗格草稿爬升至共享工作台根节点时误窃子代理会话 ID
+      if (isAuxSubpane && (!subpaneRoot || scope === subpaneRoot || (typeof subpaneRoot.contains === 'function' && subpaneRoot.contains(scope)))) {
+        const subagentConv = scope.querySelector?.('[data-testid="subagent-tab-conversation"][data-cascade-id]');
+        if (subagentConv) {
+          const id = readId(subagentConv);
+          if (id) return id;
+        }
       }
+      if (isAuxSubpane && subpaneRoot && scope === subpaneRoot) break;
       scope = scope.parentElement;
     }
 
@@ -1277,9 +1288,12 @@ function installAgContextRingWidget() {
     }
 
     // 子代理侧边视图（subagentView）承载已创建的子代理/Worker 会话，绝不视为新建草稿态
-    const subpaneScope = box?.closest?.('[data-media-drop-scope="subpane"]') || box?.parentElement?.parentElement || null;
-    if (subpaneScope?.querySelector?.('[data-testid="subagent-tab-conversation"]')) {
-      return false;
+    // 仅在当前输入框本身属于辅助子窗格时才检查 subpaneScope，防止主窗格草稿通过 parentElement.parentElement 误命中共享根节点下的子代理面板
+    if (isAuxSubpaneComposer(box)) {
+      const subpaneScope = box?.closest?.('[data-media-drop-scope="subpane"]') || box?.parentElement?.parentElement || null;
+      if (subpaneScope?.querySelector?.('[data-testid="subagent-tab-conversation"]')) {
+        return false;
+      }
     }
 
     // 方案 B 一等公民：优先直接从该分屏 React Fiber 的 agentStateProvider 获取总步骤或回合数
@@ -1625,17 +1639,31 @@ function installAgContextRingWidget() {
     const modelHint = extractPaneModelHint(targetBox, modelEl);
     const triggerEl = modelEl || targetBox?.querySelector?.('[data-testid="model-selector-trigger"],button[aria-label*="选择模型"],button[aria-label*="Select model"]') || null;
 
+    const stepsModel = extractUsageFromFiberSteps(hit.state?.trajectorySlice?.steps || hit.state?.steps)?.model || '';
+    const authoritativeModel = usageModel || stepsModel || '';
+
     let limit = 0;
     if (metricsLimit >= 4000) {
       limit = metricsLimit;
-      if (modelHint) {
-        updateClientModelLimits([[modelHint, limit]], !isStorageDegraded);
+      if (authoritativeModel) {
+        updateClientModelLimits([[authoritativeModel, limit]], !isStorageDegraded);
       }
-      if (usageModel) {
-        updateClientModelLimits([[usageModel, limit]], !isStorageDegraded);
+      // 防跨模型族污染：
+      // 1) 若存在权威模型标识，仅当 UI 下拉提示与之同族时才同步学习展示名
+      // 2) 若 Fiber contextWindowUsage 未提供模型标识，仅当该限额与该提示的静态推断限额一致时才学习，避免切下拉框污染异族模型
+      if (modelHint) {
+        if (authoritativeModel) {
+          const hintFam = resolveClientModelFamily(modelHint);
+          const authFam = resolveClientModelFamily(authoritativeModel);
+          if (hintFam && authFam && hintFam === authFam) {
+            updateClientModelLimits([[modelHint, limit]], !isStorageDegraded);
+          }
+        } else if (inferClientModelLimit(modelHint, triggerEl) === limit) {
+          updateClientModelLimits([[modelHint, limit]], !isStorageDegraded);
+        }
       }
     } else {
-      limit = inferClientModelLimit(modelHint || usageModel, triggerEl);
+      limit = inferClientModelLimit(modelHint || authoritativeModel, triggerEl);
     }
 
     const existing = getCachedSnapshot(lowerCid);
@@ -1671,9 +1699,10 @@ function installAgContextRingWidget() {
       percent,
       usedK,
       limitK,
-      modelId: modelHint || usageModel || null,
+      modelId: authoritativeModel || null,
       isEstimated: false,
       source: 'fiber-context-usage',
+      fiberSourcePath: hit.sourcePath,
       lastStepIndex,
       compressionDetected,
       compressionDrop,
@@ -1811,7 +1840,7 @@ function installAgContextRingWidget() {
     }
 
     if (!data.ready) {
-      if (prevData && prevData.ready && !prevData.isDraft && !prevData.isPending) {
+      if (data.offline && !force && prevData && prevData.ready && !prevData.isDraft && !prevData.isPending) {
         bar.style.opacity = '0.7';
         const baseTip = prevData.tooltip || '';
         const offlineTip = baseTip.includes('(离线)') ? baseTip : `${baseTip} (离线)`;
@@ -1912,6 +1941,8 @@ function installAgContextRingWidget() {
     if (isDraftView(inst.box, totalPanes)) {
       inst.lastConversationId = null;
       inst.consecutiveFailures = 0;
+      inst.rpcCooldownUntil = 0;
+      inst.rpcCooldownCid = null;
       updatePaneView(inst, getDraftSnapshot(inst.box, inst.model));
       scheduleNextPaneSync(inst, 5000);
       return;
@@ -1922,6 +1953,8 @@ function installAgContextRingWidget() {
     // 优先级 2：分屏内会话切换检测与 0 毫秒缓存秒显
     if (cid !== inst.lastConversationId) {
       inst.lastConversationId = cid;
+      inst.rpcCooldownUntil = 0;
+      inst.rpcCooldownCid = null;
       if (!cid) {
         inst.consecutiveFailures = 0;
         updatePaneView(inst, getUnresolvedSnapshot(), true);
@@ -1967,9 +2000,10 @@ function installAgContextRingWidget() {
     try {
       modelHint = extractPaneModelHint(inst.box, inst.model);
       inst.lastModelHint = modelHint;
-      if (Date.now() < (inst.rpcCooldownUntil || 0)) {
+      if (inst.rpcCooldownCid === cid && Date.now() < (inst.rpcCooldownUntil || 0)) {
         const quickFiberAuth = getFiberAuthoritativeSnapshot(inst.box, cid, inst.model);
-        if (quickFiberAuth) {
+        // 同会话冷却期内：仅当 Fiber 提供直接 contextWindowUsage（非降级 fiber-steps）或非 force 刷新时复用冷却，避免 Scoped Token 离线场景高频轰炸失败 RPC，同时在 force 刷新且仅剩降级步级兜底时穿透重试
+        if (quickFiberAuth && (!syncOptions.force || quickFiberAuth.fiberSourcePath !== 'fiber-steps')) {
           usedFiberCooldown = true;
           data = quickFiberAuth;
         }
@@ -1990,6 +2024,7 @@ function installAgContextRingWidget() {
 
       if (data && data.ready && !isCidMismatch && !usedFiberCooldown) {
         inst.rpcCooldownUntil = 0;
+        inst.rpcCooldownCid = null;
         setCachedSnapshot(cid, data, modelHint ? { modelHint } : {});
         refreshSideQuestionDraftPreviews(cid);
       }
@@ -2020,6 +2055,7 @@ function installAgContextRingWidget() {
         inst.consecutiveFailures = 0;
         if (!usedFiberCooldown && (!data || !data.awaitingSnapshot)) {
           inst.rpcCooldownUntil = Date.now() + 60000;
+          inst.rpcCooldownCid = cid;
         }
         updatePaneView(inst, getCachedSnapshot(cid) || fiberAuth);
       } else if (data && data.awaitingSnapshot && !isCidMismatch) {
@@ -2081,6 +2117,16 @@ function installAgContextRingWidget() {
     }
   }
 
+  function unbindEditorFocusListener(ed) {
+    if (!ed) return;
+    if (ed.__agRingFocusHandler) {
+      try { ed.removeEventListener('focus', ed.__agRingFocusHandler); } catch {}
+      delete ed.__agRingFocusHandler;
+    }
+    delete ed.__agRingBound;
+    boundEditors.delete(ed);
+  }
+
   function destroyPaneInstance(inst) {
     if (!inst) return;
     if (inst.pollTimer) {
@@ -2095,6 +2141,8 @@ function installAgContextRingWidget() {
       try { inst.disposeAgentState(); } catch {}
       inst.disposeAgentState = null;
     }
+    unbindEditorFocusListener(inst.editor);
+    inst.editor = null;
     inst.node?.remove();
     inst.node = null;
     inst.root = null;
@@ -2131,6 +2179,9 @@ function installAgContextRingWidget() {
     let inst = paneInstances.get(box);
     let modelHintChanged = false;
     if (inst) {
+      if (inst.editor && inst.editor !== editor) {
+        unbindEditorFocusListener(inst.editor);
+      }
       inst.editor = editor;
       inst.model = model;
       const currentModelHint = extractPaneModelHint(box, model);
@@ -2485,12 +2536,8 @@ function installAgContextRingWidget() {
     window.removeEventListener('popstate', handleWindowPassiveSync);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     document.removeEventListener('focusin', handleGlobalFocusIn);
-    for (const ed of boundEditors) {
-      if (ed?.__agRingFocusHandler) {
-        ed.removeEventListener('focus', ed.__agRingFocusHandler);
-        delete ed.__agRingFocusHandler;
-        delete ed.__agRingBound;
-      }
+    for (const ed of Array.from(boundEditors)) {
+      unbindEditorFocusListener(ed);
     }
     boundEditors.clear();
     for (const inst of Array.from(paneInstances.values())) {

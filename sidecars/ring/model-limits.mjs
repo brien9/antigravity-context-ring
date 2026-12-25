@@ -447,13 +447,17 @@ export function resolveStaticCanonicalKey(modelId = '') {
   return null;
 }
 
-function resolveCanonicalKey(cleanId, dynamicAliases = null) {
+export function resolveCanonicalKey(cleanId, dynamicAliases = null, visited = null) {
   const staticHit = resolveStaticCanonicalKey(cleanId);
   if (staticHit) return staticHit;
   if (dynamicAliases) {
+    const seen = visited || new Set();
+    if (seen.has(cleanId) || seen.size >= 4) return null;
+    seen.add(cleanId);
     const aliasTarget = lookupDynamicAlias(dynamicAliases, cleanId);
     if (typeof aliasTarget === 'string' && aliasTarget.trim() && aliasTarget.trim() !== cleanId) {
-      return resolveCanonicalKey(aliasTarget.trim(), null) || aliasTarget.trim();
+      const trimmedTarget = aliasTarget.trim();
+      return resolveCanonicalKey(trimmedTarget, dynamicAliases, seen) || trimmedTarget;
     }
   }
   return null;
@@ -619,11 +623,17 @@ export function resolveModelFamilyKey(modelId = '', dynamicAliases = null) {
     return 'FAMILY_CARBON';
   }
   if (
-    /(?:^|-)m(?:31[7-9]|32[0-2]|669|124|301)(?=$|-)/.test(norm) ||
+    /(?:^|-)m669(?=$|-)/.test(norm) ||
+    norm === 'gemini-flash-worker-agy' ||
+    norm === 'gemini-flash'
+  ) {
+    return 'FAMILY_FLASH_WORKER';
+  }
+  if (
+    /(?:^|-)m(?:31[7-9]|32[0-2]|124|301)(?=$|-)/.test(norm) ||
     norm.includes('gemini-3.8-flash') ||
     norm.includes('3.8-flash') ||
-    norm.includes('3-8-flash') ||
-    norm.includes('gemini-flash')
+    norm.includes('3-8-flash')
   ) {
     return 'FAMILY_FLASH_3_8';
   }
@@ -690,9 +700,9 @@ function isOrchestratorExecutionPartner(modelId = '', dynamicAliases = null) {
     return true;
   }
   const fam = resolveModelFamilyKey(clean, dynamicAliases);
-  if (fam === 'FAMILY_HELIUM') return true;
+  if (fam === 'FAMILY_HELIUM' || fam === 'FAMILY_HYDROGEN') return true;
   const norm = normalizeModelLookupKey(canonical || clean);
-  return /(?:^|-)m(?:669|52[5-9]|55[6-9]|56[0-2]|56[89]|57[0-2])(?=$|-)/.test(norm) ||
+  return /(?:^|-)m(?:669|52[5-9]|43[2-4]|55[6-9]|56[0-2]|56[89]|57[0-2])(?=$|-)/.test(norm) ||
     norm === 'gemini-flash-worker-agy' ||
     norm === 'gemini-flash' ||
     norm.startsWith('gemini-helium') ||

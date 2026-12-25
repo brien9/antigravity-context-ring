@@ -22,12 +22,14 @@ let lastAltLsForceRescanAt = 0;
 
 // 动态模型目录缓存（遇到未知或未编目模型时按需从 LS GetUserStatus 同步，并在运行态自学习限额）
 const DYNAMIC_MODEL_CATALOG_TTL_MS = 5 * 60 * 1000;
+const DYNAMIC_MODEL_FAILURE_COOLDOWN_MS = 30 * 1000; // 未知模型目录拉取失败或返回空列表时的退避冷却时间，防止每次轮询连环重试
 const dynamicModelCatalog = {
   models: new Set(),
   aliases: new Map(),
   limits: new Map(),
   fetchedAt: 0,
   lastAttemptAt: 0,
+  lastFailedAt: 0,
 };
 
 export function clearDynamicModelCatalog() {
@@ -36,6 +38,7 @@ export function clearDynamicModelCatalog() {
   dynamicModelCatalog.limits.clear();
   dynamicModelCatalog.fetchedAt = 0;
   dynamicModelCatalog.lastAttemptAt = 0;
+  dynamicModelCatalog.lastFailedAt = 0;
 }
 
 function registerDynamicModelToken(token, canonicalModel = '') {
@@ -142,6 +145,13 @@ export async function resolveDynamicModelState(calc, lsRef, rpcCaller, options =
   if (!calc.isUnknownModel && now - dynamicModelCatalog.lastAttemptAt < DYNAMIC_MODEL_CATALOG_TTL_MS) {
     return calc;
   }
+  if (
+    calc.isUnknownModel &&
+    dynamicModelCatalog.lastFailedAt > 0 &&
+    now - dynamicModelCatalog.lastFailedAt < DYNAMIC_MODEL_FAILURE_COOLDOWN_MS
+  ) {
+    return calc;
+  }
   dynamicModelCatalog.lastAttemptAt = now;
 
   try {
@@ -159,6 +169,7 @@ export async function resolveDynamicModelState(calc, lsRef, rpcCaller, options =
     }
     if (Array.isArray(configs) && configs.length > 0) {
       dynamicModelCatalog.fetchedAt = now;
+      dynamicModelCatalog.lastFailedAt = 0;
       for (const cfg of configs) {
         if (!cfg || typeof cfg !== 'object') continue;
         const canonicalModel = typeof cfg.modelOrAlias?.model === 'string' ? cfg.modelOrAlias.model.trim() : '';
@@ -194,10 +205,11 @@ export async function resolveDynamicModelState(calc, lsRef, rpcCaller, options =
         const aliasTarget = (!canonicalModel || resolveStaticCanonicalKey(canonicalModel))
           ? canonicalModel
           : (staticCanonical || canonicalModel);
+        const resolvedAliasTarget = aliasTarget || canonicalModel;
 
-        registerDynamicModelToken(canonicalModel, aliasTarget);
-        registerDynamicModelToken(cfg.modelId, canonicalModel || aliasTarget);
-        registerDynamicModelToken(cfg.label, canonicalModel || aliasTarget);
+        registerDynamicModelToken(canonicalModel, resolvedAliasTarget);
+        registerDynamicModelToken(cfg.modelId, resolvedAliasTarget);
+        registerDynamicModelToken(cfg.label, resolvedAliasTarget);
 
         if (hasExplicitCfgLimit || hasCatalogedLimit) {
           const effectiveCfgLimit = hasExplicitCfgLimit
@@ -219,8 +231,11 @@ export async function resolveDynamicModelState(calc, lsRef, rpcCaller, options =
         calc.isUnknownModel = false;
         applyDynamicLimitIfApplicable(calc, candidateModel, options);
       }
+    } else {
+      dynamicModelCatalog.lastFailedAt = now;
     }
   } catch {
+    dynamicModelCatalog.lastFailedAt = now;
     // 静默兜底：LS 不支持或超时时保留原状态，不阻塞上下文快照返回
   }
   return calc;
@@ -819,16 +834,21 @@ export async function rpcCallWithRetry(lsRef, method, params, timeoutMs, deps = 
  * @returns {Promise<Object>}
  */
 export async function getContextSnapshot(conversationId = null, force = false, options = {}) {
-  let resolvedNormCid = conversationId ? conversationId.toLowerCase() : null;
-  const normCid = resolvedNormCid;
-  const modelSig = buildModelHintSignature(options);
-  const now = Date.now();
-  if (normCid && !force) {
-    const hit = getBackendCachedSnapshot(normCid, now, modelSig);
-    if (hit) return hit;
-  }
-
+  let resolvedNormCid = null;
   try {
+    if (conversationId !== null && conversationId !== undefined && typeof conversationId !== 'string') {
+      return formatContextResult({ ready: false });
+    }
+    resolvedNormCid = conversationId ? conversationId.toLowerCase() : null;
+    const normCid = resolvedNormCid;
+    const safeOptions = (options && typeof options === 'object') ? options : {};
+    options = safeOptions;
+    const modelSig = buildModelHintSignature(options);
+    const now = Date.now();
+    if (normCid && !force) {
+      const hit = getBackendCachedSnapshot(normCid, now, modelSig);
+      if (hit) return hit;
+    }
     const boundLs = normCid ? getSessionLsBinding(normCid) : null;
     const initialLs = options._ls || boundLs || (await discoverLanguageServer(false));
     if (!initialLs) {
@@ -912,19 +932,23 @@ export async function getContextSnapshot(conversationId = null, force = false, o
       if (entries.length === 0) {
         const altServers = await getAlternativeServers(lsRef.current);
         for (const altLs of altServers) {
+          const altRef = { current: altLs, forceDiscoveredInRequest: lsRef.forceDiscoveredInRequest };
           try {
-            const altRef = { current: altLs };
             const altResp = await rpcCaller(altRef, 'GetAllCascadeTrajectories', {
               metadata: { ideName: 'antigravity', extensionName: 'antigravity' }
             }, 4000);
             const altSummaries = altResp?.trajectorySummaries || {};
             const altEntries = Object.entries(altSummaries);
-            if (altEntries.length > 0) {
-              lsRef.current = altLs;
+            if (altEntries.length > 0 && altRef.current) {
+              lsRef.current = altRef.current;
               entries = altEntries;
               break;
             }
-          } catch {}
+          } catch {} finally {
+            if (altRef.forceDiscoveredInRequest) {
+              lsRef.forceDiscoveredInRequest = true;
+            }
+          }
         }
       }
 
@@ -970,38 +994,82 @@ export async function getContextSnapshot(conversationId = null, force = false, o
     };
 
     const fetchOversizedTrajectoryFallback = async () => {
-      let numTotalSteps = 0;
-      let numTotalGeneratorMetadata = 0;
-      try {
-        const trajResp = await rpcCaller(lsRef, 'GetCascadeTrajectory', {
-          cascadeId: targetCascadeId
-        }, 5000);
-        const rawTotalSteps = Number(trajResp?.numTotalSteps);
-        if (Number.isSafeInteger(rawTotalSteps) && rawTotalSteps > 0) {
-          numTotalSteps = rawTotalSteps;
-        }
-        const rawTotalGm = Number(trajResp?.numTotalGeneratorMetadata);
-        if (Number.isSafeInteger(rawTotalGm) && rawTotalGm > 0) {
-          numTotalGeneratorMetadata = rawTotalGm;
-        }
-      } catch {}
+      const fetchGmFromTarget = async (targetRef) => {
+        let totalStepsCount = 0;
+        let totalGmCount = 0;
+        try {
+          const trajResp = await rpcCaller(targetRef, 'GetCascadeTrajectory', {
+            cascadeId: targetCascadeId
+          }, 5000);
+          const rawTotalSteps = Number(trajResp?.numTotalSteps);
+          if (Number.isSafeInteger(rawTotalSteps) && rawTotalSteps > 0) {
+            totalStepsCount = rawTotalSteps;
+          }
+          const rawTotalGm = Number(trajResp?.numTotalGeneratorMetadata);
+          if (Number.isSafeInteger(rawTotalGm) && rawTotalGm > 0) {
+            totalGmCount = rawTotalGm;
+          }
+        } catch {}
 
-      const gmOffset = (Number.isSafeInteger(numTotalGeneratorMetadata) && numTotalGeneratorMetadata > 200)
-        ? (numTotalGeneratorMetadata - 200)
-        : 0;
-      let gmResp = null;
-      try {
-        gmResp = await rpcCaller(lsRef, 'GetCascadeTrajectoryGeneratorMetadata', {
+        const gmOffset = (Number.isSafeInteger(totalGmCount) && totalGmCount > 200)
+          ? (totalGmCount - 200)
+          : 0;
+        const gmResp = await rpcCaller(targetRef, 'GetCascadeTrajectoryGeneratorMetadata', {
           cascadeId: targetCascadeId,
           generatorMetadataOffset: gmOffset,
           includeMessages: false
         }, 5000);
-      } catch {
-        return formatContextResult({ ready: false });
+        return {
+          numTotalSteps: totalStepsCount,
+          list: gmResp?.generatorMetadata
+        };
+      };
+
+      let numTotalSteps = 0;
+      let list = null;
+      let needsAltFallback = false;
+      try {
+        const primary = await fetchGmFromTarget(lsRef);
+        numTotalSteps = primary.numTotalSteps;
+        list = primary.list;
+        if (!Array.isArray(list) || list.length === 0) {
+          needsAltFallback = true;
+        }
+      } catch (gmErr) {
+        if (is404RpcError(gmErr) || isRetryableRpcError(gmErr)) {
+          needsAltFallback = true;
+        } else {
+          return formatContextResult({ ready: false });
+        }
       }
 
-      const list = gmResp?.generatorMetadata;
+      if (needsAltFallback) {
+        const altServers = await getAlternativeServers(lsRef.current);
+        for (const altLs of altServers) {
+          const altRef = { current: altLs, forceDiscoveredInRequest: lsRef.forceDiscoveredInRequest };
+          try {
+            const altRes = await fetchGmFromTarget(altRef);
+            if (Array.isArray(altRes.list) && altRes.list.length > 0 && altRef.current) {
+              lsRef.current = altRef.current;
+              setSessionLsBinding(resolvedNormCid, altRef.current);
+              numTotalSteps = altRes.numTotalSteps;
+              list = altRes.list;
+              needsAltFallback = false;
+              break;
+            }
+          } catch {} finally {
+            if (altRef.forceDiscoveredInRequest) {
+              lsRef.forceDiscoveredInRequest = true;
+            }
+          }
+        }
+      }
+
       if (!Array.isArray(list) || list.length === 0) {
+        if (needsAltFallback) {
+          oversizedTrajectories.delete(resolvedNormCid);
+          clearSessionLsBindings(resolvedNormCid);
+        }
         return formatContextResult({ ready: false });
       }
 
@@ -1065,17 +1133,21 @@ export async function getContextSnapshot(conversationId = null, force = false, o
           Number(usage.outputTokens) > 0
         );
         if (hasUsageTokens) {
+          const normalizedUsage = (typeof usage.model === 'string' && usage.model.trim())
+            ? usage
+            : { ...usage, model: gmModel || planModel };
           syntheticSteps.push({
             type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
             stepIndex: seqIdx++,
             metadata: {
               generatorModel: gmModel || planModel,
-              modelUsage: usage
+              modelUsage: normalizedUsage
             }
           });
         } else {
-          const estUsed = Number(cw?.estimatedTokensUsed);
-          if (Number.isFinite(estUsed) && estUsed > 0) {
+          const rawEstUsed = Number(cw?.estimatedTokensUsed);
+          const estUsed = Number.isFinite(rawEstUsed) ? Math.round(rawEstUsed) : NaN;
+          if (Number.isSafeInteger(estUsed) && estUsed > 0) {
             syntheticSteps.push({
               type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
               stepIndex: seqIdx++,
@@ -1136,26 +1208,47 @@ export async function getContextSnapshot(conversationId = null, force = false, o
     // 全量拉取执行器（冷启动或增量守卫失效回退时调用）
     const executeFullFetch = async () => {
       const seenStepKeys = new Set();
+      const seenPageSignatures = new Set();
+      const globalFingerprintCounts = new Map();
       const prefixSteps = [];
       let startIndex = 0;
       let prefixPageFullAtCap = false;
 
       const appendPageSteps = (pageSteps, pageStartIndex, target = prefixSteps) => {
+        // 检测服务端忽略 startIndex 重复吐出整页无 ID 步骤的死循环（整页指纹签名命中既有页时立即短路熔断）
+        let hasAnyExplicitId = false;
+        const pageFps = new Array(pageSteps.length);
+        for (let i = 0; i < pageSteps.length; i++) {
+          const s = pageSteps[i];
+          const rawExplicit = s ? (s.stepIndex ?? s.id ?? s.metadata?.modelApiContentId) : null;
+          if (rawExplicit !== undefined && rawExplicit !== null && rawExplicit !== '') {
+            hasAnyExplicitId = true;
+          } else {
+            pageFps[i] = getStepFingerprint(s);
+          }
+        }
+        if (!hasAnyExplicitId && pageSteps.length > 0) {
+          const pageSig = `${pageSteps.length}:${pageFps.join('\u0001')}`;
+          if (seenPageSignatures.has(pageSig)) {
+            return 0;
+          }
+          seenPageSignatures.add(pageSig);
+        }
+
         let addedInPage = 0;
-        const pageFingerprintCounts = new Map();
         for (let sIdx = 0; sIdx < pageSteps.length; sIdx++) {
           const s = pageSteps[sIdx];
           // 第三道防线（严防跨页首步碰撞与重复熔断）：
-          // 优先显式唯一键；若无显式 ID，采用复合指纹 + 页内频次计数（occurrence）。
+          // 优先显式唯一键；若无显式 ID，采用复合指纹 + 跨页全局频次计数（occurrence），避免后续页中合法同内容步骤碰撞丢步。
           let stepKey;
           const rawExplicit = s ? (s.stepIndex ?? s.id ?? s.metadata?.modelApiContentId) : null;
           const explicitKey = (rawExplicit !== undefined && rawExplicit !== null && rawExplicit !== '') ? rawExplicit : null;
           if (explicitKey != null) {
             stepKey = String(explicitKey);
           } else {
-            const fp = getStepFingerprint(s);
-            const count = pageFingerprintCounts.get(fp) || 0;
-            pageFingerprintCounts.set(fp, count + 1);
+            const fp = pageFps[sIdx] ?? getStepFingerprint(s);
+            const count = globalFingerprintCounts.get(fp) || 0;
+            globalFingerprintCounts.set(fp, count + 1);
             stepKey = `${fp}#${count}`;
           }
 
@@ -1191,17 +1284,17 @@ export async function getContextSnapshot(conversationId = null, force = false, o
           if (needsFallback) {
             const altServers = await getAlternativeServers(lsRef.current);
             for (const altLs of altServers) {
+              const altRef = { current: altLs, forceDiscoveredInRequest: lsRef.forceDiscoveredInRequest };
               try {
-                const altRef = { current: altLs };
                 const altResp = await rpcCaller(altRef, 'GetCascadeTrajectorySteps', {
                   cascadeId: targetCascadeId,
                   startIndex: 0,
                   endIndex: PAGE_SIZE
                 }, 8000);
                 const altSteps = Array.isArray(altResp?.steps) ? altResp.steps : [];
-                if (altSteps.length > 0) {
-                  lsRef.current = altLs;
-                  setSessionLsBinding(resolvedNormCid, altLs);
+                if (altSteps.length > 0 && altRef.current) {
+                  lsRef.current = altRef.current;
+                  setSessionLsBinding(resolvedNormCid, altRef.current);
                   pageSteps = altSteps;
                   needsFallback = false;
                   break;
@@ -1211,16 +1304,20 @@ export async function getContextSnapshot(conversationId = null, force = false, o
                       metadata: { ideName: 'antigravity', extensionName: 'antigravity' }
                     }, 4000);
                     const altSums = sumResp?.trajectorySummaries || {};
-                    if (altSums[targetCascadeId] || Object.keys(altSums).some(k => k.toLowerCase() === resolvedNormCid)) {
-                      lsRef.current = altLs;
-                      setSessionLsBinding(resolvedNormCid, altLs);
+                    if ((altSums[targetCascadeId] || Object.keys(altSums).some(k => k.toLowerCase() === resolvedNormCid)) && altRef.current) {
+                      lsRef.current = altRef.current;
+                      setSessionLsBinding(resolvedNormCid, altRef.current);
                       pageSteps = altSteps;
                       needsFallback = false;
                       break;
                     }
                   } catch {}
                 }
-              } catch {}
+              } catch {} finally {
+                if (altRef.forceDiscoveredInRequest) {
+                  lsRef.forceDiscoveredInRequest = true;
+                }
+              }
             }
             if (needsFallback) {
               clearSessionLsBindings(resolvedNormCid);
@@ -1260,7 +1357,15 @@ export async function getContextSnapshot(conversationId = null, force = false, o
 
       if (prefixSteps.length === MAX_PREFIX_STEPS && prefixPageFullAtCap) {
         // 单步前瞻只用于区分“恰好 5000 步”与“超过 5000 步”，不把 5001 当作粗略截断证据。
-        const boundaryProbe = await fetchPage(MAX_PREFIX_STEPS);
+        let boundaryProbe;
+        try {
+          boundaryProbe = await fetchPage(MAX_PREFIX_STEPS);
+        } catch (probeErr) {
+          if (isResponseTooLargeError(probeErr)) {
+            return await fetchOversizedTrajectoryFallback();
+          }
+          throw probeErr;
+        }
         if (boundaryProbe.length === 0) {
           totalSteps = MAX_PREFIX_STEPS;
         } else {
@@ -1283,14 +1388,17 @@ export async function getContextSnapshot(conversationId = null, force = false, o
             totalSteps = authoritativeTotal;
             const tailStart = Math.max(0, totalSteps - TAIL_WINDOW_STEPS);
 
-            // 离尾部不足 5000 步时，前缀与尾部会重叠：按真实步号合并去重，避免重复计算。
+            // 离尾部不足 5000 步时，前缀与尾部会重叠：按真实步号合并去重，并保留查询期间实时新增的尾部步骤。
             const indexed = new Map();
             const putIndexed = (step, fallbackIndex) => {
               const actual = (Number.isSafeInteger(step?.stepIndex) && step.stepIndex >= 0)
                 ? step.stepIndex
                 : fallbackIndex;
-              if (actual >= tailStart && actual < totalSteps && !indexed.has(actual)) {
+              if (actual >= tailStart && !indexed.has(actual)) {
                 indexed.set(actual, step);
+                if (actual + 1 > totalSteps) {
+                  totalSteps = actual + 1;
+                }
               }
             };
             prefixSteps.forEach((step, i) => putIndexed(step, i));
@@ -1301,17 +1409,27 @@ export async function getContextSnapshot(conversationId = null, force = false, o
             // 故尾部拉取游标必须从已拉取步数与 tailStart 的较大值开始，杜绝第 5000 步附近重复拉取！
             let tailCursor = Math.max(MAX_PREFIX_STEPS + boundaryProbe.length, tailStart);
             while (tailCursor < totalSteps) {
-              const pageSteps = await fetchPage(tailCursor);
+              let pageSteps;
+              try {
+                pageSteps = await fetchPage(tailCursor);
+              } catch (tailErr) {
+                if (isResponseTooLargeError(tailErr)) {
+                  return await fetchOversizedTrajectoryFallback();
+                }
+                throw tailErr;
+              }
               if (pageSteps.length === 0) break;
               pageSteps.forEach((step, i) => putIndexed(step, tailCursor + i));
               tailCursor += pageSteps.length;
               if (pageSteps.length < PAGE_SIZE) break;
             }
 
-            analysisSteps = Array.from(indexed.entries())
-              .sort((a, b) => a[0] - b[0])
-              .map(([, step]) => step);
-            windowStartStep = tailStart;
+            const sortedEntries = Array.from(indexed.entries()).sort((a, b) => a[0] - b[0]);
+            const trimmedEntries = sortedEntries.length > TAIL_WINDOW_STEPS
+              ? sortedEntries.slice(sortedEntries.length - TAIL_WINDOW_STEPS)
+              : sortedEntries;
+            analysisSteps = trimmedEntries.map(([, step]) => step);
+            windowStartStep = trimmedEntries.length > 0 ? trimmedEntries[0][0] : tailStart;
             isWindowed = analysisSteps.length < totalSteps;
             isTruncated = isWindowed;
             allSteps = analysisSteps;
@@ -1673,6 +1791,9 @@ export async function getContextSnapshot(conversationId = null, force = false, o
       return result;
     } catch (incErr) {
       clearBackendTrajectoryCache(resolvedNormCid);
+      if (isResponseTooLargeError(incErr)) {
+        return await fetchOversizedTrajectoryFallback();
+      }
       if (incErr?.discoveryExhausted) {
         clearSessionLsBindings(resolvedNormCid);
         return formatContextResult({ ready: false });

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync, lstatSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, chmodSync, existsSync, statSync, lstatSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import * as http from 'node:http';
@@ -14,8 +14,10 @@ let lastDiscoveryTime = 0;
 let inFlightDiscovery = null;
 let inFlightIsForce = false;
 let isDiskRestoredSingle = false;
+let discoverySeq = 0;
 const CACHE_TTL_MS = 60_000;
 const NEGATIVE_CACHE_TTL_MS = 5_000;
+const CMD_MAX_BUFFER = 10 * 1024 * 1024; // 10 MiB，防止活跃主机大进程表/连接表触发 Node 默认 1 MiB 截断
 
 function isCacheValid(now) {
   if (!cachedAllLsList) return false;
@@ -101,11 +103,17 @@ export function writeDiskCache(info) {
           if (dirStat.uid !== process.getuid()) {
             return;
           }
+        } catch {
+          return;
+        }
+      }
+      // 仅对本插件独占的 tmpdir 私有子目录强制 0700，绝不擅自修改 ~/.gemini 或 XDG_RUNTIME_DIR 等共享目录权限
+      const dirBase = targetDir.replace(/\\/g, '/').split('/').pop() || '';
+      if (dirBase.startsWith('antigravity-user-')) {
+        try {
+          chmodSync(targetDir, 0o700);
         } catch {}
       }
-      try {
-        chmodSync(targetDir, 0o700);
-      } catch {}
     }
     try {
       const stat = lstatSync(targetFile);
@@ -113,11 +121,19 @@ export function writeDiskCache(info) {
         rmSync(targetFile, { force: true });
       }
     } catch {}
-    // 权限显式设为 0600 (仅当前所有者可读写)，杜绝多用户主机或共享环境下的 CSRF Token 越权读取
-    writeFileSync(targetFile, JSON.stringify(info), { mode: 0o600, encoding: 'utf8' });
+    // 原子写入（同目录临时文件 + rename），权限显式设为 0600，杜绝并发读到半截 JSON 或越权读取 CSRF Token
+    const tmpFile = `${targetFile}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     try {
-      chmodSync(targetFile, 0o600);
-    } catch {}
+      writeFileSync(tmpFile, JSON.stringify(info), { mode: 0o600, encoding: 'utf8' });
+      try {
+        chmodSync(tmpFile, 0o600);
+      } catch {}
+      renameSync(tmpFile, targetFile);
+    } catch {
+      try {
+        rmSync(tmpFile, { force: true });
+      } catch {}
+    }
   } catch {}
 }
 
@@ -129,9 +145,10 @@ export function extractTokenAndPid(line) {
   const pid = parseInt(pidMatch[1], 10);
   if (!Number.isInteger(pid) || pid <= 0) return null;
 
-  // 提取 CSRF Token：吸收 source-monitor 发现机制，支持 --csrf_token, --csrf-token, -csrf_token, -csrf-token, --token 等多种变体
-  // 兼容 key=val, key val, key:val 以及单双引号、转义引号包裹
-  const tokenMatch = line.match(/(?:--|-)(?:csrf[-_]token|token)(?:=|\s+|:)+[\\"']*([a-zA-Z0-9_-]{24,64})[\\"']*/i);
+  // 提取 CSRF Token：严格校验参数起止边界，优先匹配专属 csrf_token/csrf-token，再兜底独立 --token/-token，
+  // 防止前序 --auth-token/--session-token 等参数劫持匹配，同时支持超过 64 字符的新版长令牌
+  const csrfMatch = line.match(/(?:^|[\s,"'])(?:--|-)csrf[-_]token(?:=|\s+|:)+[\\"']*([a-zA-Z0-9_-]{24,256})[\\"']*(?=$|[\s,"'])/i);
+  const tokenMatch = csrfMatch || line.match(/(?:^|[\s,"'])(?:--|-)token(?:=|\s+|:)+[\\"']*([a-zA-Z0-9_-]{24,256})[\\"']*(?=$|[\s,"'])/i);
   if (tokenMatch) {
     return {
       pid,
@@ -317,7 +334,7 @@ export async function probePort(port, csrfToken, useTls, timeoutMs = 2000) {
  */
 async function getWindowsListeningPorts(pid) {
   try {
-    const { stdout } = await execFileAsync('netstat', ['-ano'], { encoding: 'utf8', timeout: 5000 });
+    const { stdout } = await execFileAsync('netstat', ['-ano'], { encoding: 'utf8', timeout: 5000, maxBuffer: CMD_MAX_BUFFER });
     const ports = [];
     for (const line of stdout.split('\n')) {
       const trimmed = line.trim();
@@ -352,7 +369,8 @@ async function getUnixListeningPorts(pid) {
   try {
     const { stdout } = await execFileAsync('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-a', '-p', String(pid)], {
       encoding: 'utf8',
-      timeout: 5000
+      timeout: 5000,
+      maxBuffer: CMD_MAX_BUFFER
     });
     for (const line of stdout.split('\n')) {
       const match = line.match(/:(\d+)\s+\(LISTEN\)/i);
@@ -367,7 +385,7 @@ async function getUnixListeningPorts(pid) {
 
   if (ports.length === 0 && process.platform === 'linux') {
     try {
-      const { stdout } = await execFileAsync('ss', ['-tlnp'], { encoding: 'utf8', timeout: 5000 });
+      const { stdout } = await execFileAsync('ss', ['-tlnp'], { encoding: 'utf8', timeout: 5000, maxBuffer: CMD_MAX_BUFFER });
       const pidTag = `pid=${pid},`;
       for (const line of stdout.split('\n')) {
         if (!line.includes(pidTag) && !line.includes(`pid=${pid})`)) continue;
@@ -502,17 +520,20 @@ export async function discoverLanguageServer(forceRefresh = false) {
     return null;
   }
 
-  // 磁盘级跨进程持久化缓存探活（仅在非强制刷新且无内存首选时作为秒开捷径）
-  if (!forceRefresh) {
+  // 磁盘级跨进程持久化缓存探活（仅在非强制刷新、无内存首选且无在途强制发现时作为秒开捷径）
+  if (!forceRefresh && !(inFlightDiscovery && inFlightIsForce)) {
+    const fastSeq = discoverySeq;
     const diskCache = readDiskCache();
     if (diskCache) {
       const alive = await probePort(diskCache.port, diskCache.csrfToken, diskCache.useTls, 400);
       if (alive) {
-        cachedLsInfo = diskCache;
-        cachedAllLsList = [diskCache];
-        lastDiscoveryTime = Date.now();
-        isDiskRestoredSingle = true;
-        return cachedLsInfo;
+        if (fastSeq === discoverySeq && !(inFlightDiscovery && inFlightIsForce)) {
+          cachedLsInfo = diskCache;
+          cachedAllLsList = [diskCache];
+          lastDiscoveryTime = Date.now();
+          isDiskRestoredSingle = true;
+        }
+        return diskCache;
       }
     }
 
@@ -520,12 +541,14 @@ export async function discoverLanguageServer(forceRefresh = false) {
     if (!process.env.AGY_TEST_TARGET_DIR) {
       const envLs = await probeEnvLanguageServer(process.env, 800);
       if (envLs) {
-        cachedLsInfo = envLs;
-        cachedAllLsList = [envLs];
-        lastDiscoveryTime = Date.now();
-        isDiskRestoredSingle = true;
-        writeDiskCache(envLs);
-        return cachedLsInfo;
+        if (fastSeq === discoverySeq && !(inFlightDiscovery && inFlightIsForce)) {
+          cachedLsInfo = envLs;
+          cachedAllLsList = [envLs];
+          lastDiscoveryTime = Date.now();
+          isDiskRestoredSingle = true;
+          writeDiskCache(envLs);
+        }
+        return envLs;
       }
     }
   }
@@ -540,6 +563,7 @@ async function _performDiscovery(forceRefresh = false) {
     return cachedAllLsList;
   }
 
+  const mySeq = ++discoverySeq;
   if (forceRefresh) {
     cachedLsInfo = null;
     cachedAllLsList = null;
@@ -570,7 +594,8 @@ async function _performDiscovery(forceRefresh = false) {
       const psScript = 'Get-CimInstance Win32_Process -Filter "Name like \'language_server%\' or Name = \'agy.exe\' or Name = \'agy\'" | Sort-Object CreationDate -Descending | Select-Object ProcessId, CommandLine | ConvertTo-Csv -NoTypeInformation';
       const { stdout } = await execFileAsync('powershell', ['-NoProfile', '-NoLogo', '-Command', psScript], {
         encoding: 'utf8',
-        timeout: 10000
+        timeout: 10000,
+        maxBuffer: CMD_MAX_BUFFER
       });
 
       const lines = stdout.split('\n').map(l => l.trim()).filter(Boolean);
@@ -581,7 +606,8 @@ async function _performDiscovery(forceRefresh = false) {
           const fallbackPsScript = 'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*--hub*" -or $_.CommandLine -like "*--csrf*" -or $_.CommandLine -like "*--subclient_type*" -or $_.CommandLine -like "*--override_ide_name*" } | Sort-Object CreationDate -Descending | Select-Object ProcessId, CommandLine | ConvertTo-Csv -NoTypeInformation';
           const { stdout: fallbackStdout } = await execFileAsync('powershell', ['-NoProfile', '-NoLogo', '-Command', fallbackPsScript], {
             encoding: 'utf8',
-            timeout: 5000
+            timeout: 5000,
+            maxBuffer: CMD_MAX_BUFFER
           });
           const fallbackLines = fallbackStdout.split('\n').map(l => l.trim()).filter(Boolean);
           collectCandidates(fallbackLines);
@@ -606,7 +632,7 @@ async function _performDiscovery(forceRefresh = false) {
     } else {
       const candidates = [];
       const seenPids = new Set();
-      const { stdout } = await execFileAsync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 5000 });
+      const { stdout } = await execFileAsync('ps', ['-axww', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 5000, maxBuffer: CMD_MAX_BUFFER });
       const lines = stdout.split('\n').map(l => l.trim()).filter(Boolean);
       for (let idx = 0; idx < lines.length; idx++) {
         const line = lines[idx];
@@ -650,6 +676,10 @@ async function _performDiscovery(forceRefresh = false) {
     }
 
     if (workingServers.length > 0) {
+      // 单调代数守卫：若在途期间已有更新一轮发现启动或缓存被重置，禁止旧结果回写污染新缓存
+      if (mySeq !== discoverySeq) {
+        return cachedAllLsList && cachedAllLsList.length > 0 ? cachedAllLsList : workingServers;
+      }
       cachedAllLsList = workingServers;
       cachedLsInfo = workingServers[0];
       lastDiscoveryTime = Date.now();
@@ -661,6 +691,9 @@ async function _performDiscovery(forceRefresh = false) {
     // 发现阶段静默容错
   }
 
+  if (mySeq !== discoverySeq) {
+    return Array.isArray(cachedAllLsList) ? cachedAllLsList : [];
+  }
   cachedAllLsList = [];
   cachedLsInfo = null;
   lastDiscoveryTime = Date.now();
@@ -669,6 +702,7 @@ async function _performDiscovery(forceRefresh = false) {
 }
 
 export function clearCachedLanguageServer() {
+  discoverySeq++;
   cachedLsInfo = null;
   cachedAllLsList = null;
   lastDiscoveryTime = 0;

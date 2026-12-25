@@ -131,7 +131,7 @@ test('【审查点 2】紫色环回退修复: 会话从窗口化压缩态回退�
   const regularSteps = Array.from({ length: 100 }, (_, i) => ({
     stepIndex: i,
     type: StepType.PLANNER_RESPONSE,
-    plannerResponse: {
+    metadata: {
       modelUsage: {
         model: 'gemini-3.8-flash',
         inputTokens: 1000 + i * 10,
@@ -140,11 +140,23 @@ test('【审查点 2】紫色环回退修复: 会话从窗口化压缩态回退�
     }
   }));
 
-  const resInheritedFalse = processTrajectorySteps(regularSteps, 'gemini-3.8-flash', {
+  const resInheritedFalse = processTrajectorySteps(regularSteps, {
+    selectedModel: 'gemini-3.8-flash',
     initialCompressionDetected: false,
     initialCompressionDrop: 0
   });
+  assert.equal(resInheritedFalse.source, 'planner', '必须命中真实 metadata.modelUsage 账单路径而非退化为估算');
+  assert.equal(resInheritedFalse.contextUsed, 1000 + 99 * 10 + 50, '必须准确核算最后一步真实用量');
   assert.equal(resInheritedFalse.compressionDetected, false, '回退非窗口化时 initialCompressionDetected=false 必须输出 false');
+
+  // 对照验证：显式传入 initialCompressionDetected=true 时会正确继承压缩标记
+  const resInheritedTrue = processTrajectorySteps(regularSteps, {
+    selectedModel: 'gemini-3.8-flash',
+    initialCompressionDetected: true,
+    initialCompressionDrop: 50000
+  });
+  assert.equal(resInheritedTrue.compressionDetected, true);
+  assert.equal(resInheritedTrue.compressionDrop, 50000);
 
   // 2. 验证 context-service: 预置已处于窗口化且包含压缩标记 (compressionDetected: true) 的缓存
   const testCid = 'mock-cascade-purple-ring-rewind';
@@ -177,7 +189,7 @@ test('【审查点 2】紫色环回退修复: 会话从窗口化压缩态回退�
         steps: Array.from({ length: available }, (_, i) => ({
           stepIndex: params.startIndex + i,
           type: StepType.PLANNER_RESPONSE,
-          plannerResponse: {
+          metadata: {
             modelUsage: {
               model: 'gemini-3.8-flash',
               inputTokens: 500 + (params.startIndex + i) * 5, // 平稳线性增长，无断崖压缩
@@ -196,6 +208,7 @@ test('【审查点 2】紫色环回退修复: 会话从窗口化压缩态回退�
     _rpcCall: mockRpc
   });
 
+  assert.equal(snapRewind.source, 'planner', '回退重拉后应真实读取 metadata.modelUsage');
   assert.equal(snapRewind.stepCount, 2000, '步数成功回退至 2000 步');
   assert.equal(snapRewind.isWindowed, false, '回退后不是窗口化会话');
   assert.equal(

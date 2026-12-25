@@ -448,45 +448,50 @@ test('【行为级 4】manage.mjs install 配置安全: 空白可初始化、损
   await rm(sandboxRoot, { recursive: true, force: true });
   await mkdir(sandboxRoot, { recursive: true });
 
-  // 场景 1：配置不存在 → 初始化并启用
-  const c1 = join(sandboxRoot, 'missing');
-  let r = await runManagedInstall(c1, null);
-  assert.equal(r.ok, true, `缺失配置时安装必须成功: ${r.stderr}`);
-  const cfg1 = JSON.parse(await readFile(join(c1, 'config.json'), 'utf8'));
-  assert.equal(cfg1.plugins['antigravity-context-ring'].enabled, true, '缺失配置安装后必须初始化并启用插件');
+  try {
+    // 场景 1：配置不存在 → 初始化并启用
+    const c1 = join(sandboxRoot, 'missing');
+    let r = await runManagedInstall(c1, null);
+    assert.equal(r.ok, true, `缺失配置时安装必须成功: ${r.stderr}`);
+    const cfg1 = JSON.parse(await readFile(join(c1, 'config.json'), 'utf8'));
+    assert.equal(cfg1.plugins['antigravity-context-ring'].enabled, true, '缺失配置安装后必须初始化并启用插件');
 
-  // 场景 2：空白/纯空白字符配置 → 按初始化处理（不再抛 $null 异常）
-  const c2 = join(sandboxRoot, 'blank');
-  r = await runManagedInstall(c2, '   \n\t  ');
-  assert.equal(r.ok, true, `空白配置必须按初始化处理: ${r.stderr}`);
-  const cfg2 = JSON.parse(await readFile(join(c2, 'config.json'), 'utf8'));
-  assert.equal(cfg2.plugins['antigravity-context-ring'].enabled, true, '空白配置安装后必须初始化并启用插件');
+    // 场景 2：空白/纯空白字符配置 → 按初始化处理（不再抛 $null 异常）
+    const c2 = join(sandboxRoot, 'blank');
+    r = await runManagedInstall(c2, '   \n\t  ');
+    assert.equal(r.ok, true, `空白配置必须按初始化处理: ${r.stderr}`);
+    const cfg2 = JSON.parse(await readFile(join(c2, 'config.json'), 'utf8'));
+    assert.equal(cfg2.plugins['antigravity-context-ring'].enabled, true, '空白配置安装后必须初始化并启用插件');
 
-  // 场景 3：损坏 JSON → 安装明确失败，原文件逐字节保留
-  const c3 = join(sandboxRoot, 'corrupt');
-  const corruptRaw = '{ "plugins": {, oops broken';
-  r = await runManagedInstall(c3, corruptRaw);
-  assert.equal(r.ok, false, '损坏 JSON 必须让安装命令明确失败（非零退出）');
-  assert.match(r.stderr, /合法 JSON|停止写入/, '失败信息必须指明已停止写入并保留原文件');
-  const after3 = await readFile(join(c3, 'config.json'), 'utf8');
-  assert.equal(after3, corruptRaw, '损坏配置必须逐字节原样保留，绝不能被静默重建覆盖');
+    // 场景 3：损坏 JSON → 安装明确失败，原文件逐字节保留且绝不半部署插件目录
+    const c3 = join(sandboxRoot, 'corrupt');
+    const corruptRaw = '{ "plugins": {, oops broken';
+    r = await runManagedInstall(c3, corruptRaw);
+    assert.equal(r.ok, false, '损坏 JSON 必须让安装命令明确失败（非零退出）');
+    assert.match(r.stderr, /合法 JSON|停止写入/, '失败信息必须指明已停止写入并保留原文件');
+    const after3 = await readFile(join(c3, 'config.json'), 'utf8');
+    assert.equal(after3, corruptRaw, '损坏配置必须逐字节原样保留，绝不能被静默重建覆盖');
+    await assert.rejects(() => readFile(join(c3, 'plugin', 'plugin.json'), 'utf8'), '损坏配置先行校验失败时不得部署插件文件');
 
-  // 场景 4：既有其他插件与额外字段 → 安装后全部保留，仅翻转本插件 enabled
-  const c4 = join(sandboxRoot, 'preserve');
-  const existing = {
-    coreTools: { telemetry: 'off' },
-    plugins: {
-      'other-plugin': { enabled: true, port: 8123 },
-      'antigravity-context-ring': { enabled: false, note: 'user custom' }
-    }
-  };
-  r = await runManagedInstall(c4, JSON.stringify(existing, null, 2));
-  assert.equal(r.ok, true, `合法配置安装必须成功: ${r.stderr}`);
-  const cfg4 = JSON.parse(await readFile(join(c4, 'config.json'), 'utf8'));
-  assert.equal(cfg4.coreTools.telemetry, 'off', '顶层其他字段必须完整保留');
-  assert.equal(cfg4.plugins['other-plugin'].port, 8123, '其他插件配置必须完整保留');
-  assert.equal(cfg4.plugins['antigravity-context-ring'].note, 'user custom', '本插件对象内的额外字段必须保留');
-  assert.equal(cfg4.plugins['antigravity-context-ring'].enabled, true, '安装后必须启用本插件');
+    // 场景 4：既有其他插件与额外字段 → 安装后全部保留，仅翻转本插件 enabled
+    const c4 = join(sandboxRoot, 'preserve');
+    const existing = {
+      coreTools: { telemetry: 'off' },
+      plugins: {
+        'other-plugin': { enabled: true, port: 8123 },
+        'antigravity-context-ring': { enabled: false, note: 'user custom' }
+      }
+    };
+    r = await runManagedInstall(c4, JSON.stringify(existing, null, 2));
+    assert.equal(r.ok, true, `合法配置安装必须成功: ${r.stderr}`);
+    const cfg4 = JSON.parse(await readFile(join(c4, 'config.json'), 'utf8'));
+    assert.equal(cfg4.coreTools.telemetry, 'off', '顶层其他字段必须完整保留');
+    assert.equal(cfg4.plugins['other-plugin'].port, 8123, '其他插件配置必须完整保留');
+    assert.equal(cfg4.plugins['antigravity-context-ring'].note, 'user custom', '本插件对象内的额外字段必须保留');
+    assert.equal(cfg4.plugins['antigravity-context-ring'].enabled, true, '安装后必须启用本插件');
+  } finally {
+    await rm(sandboxRoot, { recursive: true, force: true });
+  }
 });
 
 test('【行为级 5】install.ps1 配置安全: 空白可初始化、损坏拒绝写入且逐字节保留、其他配置零丢失', async (t) => {
@@ -518,46 +523,51 @@ test('【行为级 5】install.ps1 配置安全: 空白可初始化、损坏拒�
     }
   };
 
-  // 场景 1：配置不存在 → 初始化并启用
-  const c1 = join(sandboxRoot, 'missing');
-  let r = await runPsInstall(c1, null);
-  assert.equal(r.ok, true, `缺失配置时 PowerShell 安装必须成功: ${r.stderr}`);
-  assert.match(r.stdout, /\[SUCCESS\]/);
-  const cfg1 = JSON.parse(await readFile(join(c1, 'config.json'), 'utf8'));
-  assert.equal(cfg1.plugins['antigravity-context-ring'].enabled, true, '缺失配置安装后必须初始化并启用插件');
+  try {
+    // 场景 1：配置不存在 → 初始化并启用
+    const c1 = join(sandboxRoot, 'missing');
+    let r = await runPsInstall(c1, null);
+    assert.equal(r.ok, true, `缺失配置时 PowerShell 安装必须成功: ${r.stderr}`);
+    assert.match(r.stdout, /\[SUCCESS\]/);
+    const cfg1 = JSON.parse(await readFile(join(c1, 'config.json'), 'utf8'));
+    assert.equal(cfg1.plugins['antigravity-context-ring'].enabled, true, '缺失配置安装后必须初始化并启用插件');
 
-  // 场景 2：空白配置 → 按初始化处理
-  const c2 = join(sandboxRoot, 'blank');
-  r = await runPsInstall(c2, '   \r\n  ');
-  assert.equal(r.ok, true, `空白配置必须按初始化处理: ${r.stderr}`);
-  const cfg2 = JSON.parse(await readFile(join(c2, 'config.json'), 'utf8'));
-  assert.equal(cfg2.plugins['antigravity-context-ring'].enabled, true, '空白配置安装后必须初始化并启用插件');
+    // 场景 2：空白配置 → 按初始化处理
+    const c2 = join(sandboxRoot, 'blank');
+    r = await runPsInstall(c2, '   \r\n  ');
+    assert.equal(r.ok, true, `空白配置必须按初始化处理: ${r.stderr}`);
+    const cfg2 = JSON.parse(await readFile(join(c2, 'config.json'), 'utf8'));
+    assert.equal(cfg2.plugins['antigravity-context-ring'].enabled, true, '空白配置安装后必须初始化并启用插件');
 
-  // 场景 3：损坏 JSON → 脚本抛错非零退出，原文件逐字节保留
-  const c3 = join(sandboxRoot, 'corrupt');
-  const corruptRaw = '{ "plugins": {, oops broken';
-  r = await runPsInstall(c3, corruptRaw);
-  assert.equal(r.ok, false, '损坏 JSON 必须让 PowerShell 安装显式失败');
-  assert.match(r.stderr, /not valid JSON/, '失败信息必须明确指出 JSON 损坏且未修改原文件');
-  const after3 = await readFile(join(c3, 'config.json'), 'utf8');
-  assert.equal(after3, corruptRaw, '损坏配置必须逐字节原样保留');
+    // 场景 3：损坏 JSON → 脚本抛错非零退出，原文件逐字节保留且绝不半部署插件目录
+    const c3 = join(sandboxRoot, 'corrupt');
+    const corruptRaw = '{ "plugins": {, oops broken';
+    r = await runPsInstall(c3, corruptRaw);
+    assert.equal(r.ok, false, '损坏 JSON 必须让 PowerShell 安装显式失败');
+    assert.match(r.stderr, /not valid JSON/, '失败信息必须明确指出 JSON 损坏且未修改原文件');
+    const after3 = await readFile(join(c3, 'config.json'), 'utf8');
+    assert.equal(after3, corruptRaw, '损坏配置必须逐字节原样保留');
+    await assert.rejects(() => readFile(join(c3, 'plugin', 'plugin.json'), 'utf8'), '损坏配置先行校验失败时 PowerShell 不得部署插件文件');
 
-  // 场景 4：既有其他插件与额外字段 → 全部保留，仅翻转本插件 enabled
-  const c4 = join(sandboxRoot, 'preserve');
-  const existing = {
-    coreTools: { telemetry: 'off' },
-    plugins: {
-      'other-plugin': { enabled: true, port: 8123 },
-      'antigravity-context-ring': { enabled: false, note: 'user custom' }
-    }
-  };
-  r = await runPsInstall(c4, JSON.stringify(existing, null, 2));
-  assert.equal(r.ok, true, `合法配置 PowerShell 安装必须成功: ${r.stderr}`);
-  const cfg4 = JSON.parse(await readFile(join(c4, 'config.json'), 'utf8'));
-  assert.equal(cfg4.coreTools.telemetry, 'off', '顶层其他字段必须完整保留');
-  assert.equal(cfg4.plugins['other-plugin'].port, 8123, '其他插件配置必须完整保留');
-  assert.equal(cfg4.plugins['antigravity-context-ring'].note, 'user custom', '本插件对象内的额外字段必须保留');
-  assert.equal(cfg4.plugins['antigravity-context-ring'].enabled, true, '安装后必须启用本插件');
+    // 场景 4：既有其他插件与额外字段 → 全部保留，仅翻转本插件 enabled
+    const c4 = join(sandboxRoot, 'preserve');
+    const existing = {
+      coreTools: { telemetry: 'off' },
+      plugins: {
+        'other-plugin': { enabled: true, port: 8123 },
+        'antigravity-context-ring': { enabled: false, note: 'user custom' }
+      }
+    };
+    r = await runPsInstall(c4, JSON.stringify(existing, null, 2));
+    assert.equal(r.ok, true, `合法配置 PowerShell 安装必须成功: ${r.stderr}`);
+    const cfg4 = JSON.parse(await readFile(join(c4, 'config.json'), 'utf8'));
+    assert.equal(cfg4.coreTools.telemetry, 'off', '顶层其他字段必须完整保留');
+    assert.equal(cfg4.plugins['other-plugin'].port, 8123, '其他插件配置必须完整保留');
+    assert.equal(cfg4.plugins['antigravity-context-ring'].note, 'user custom', '本插件对象内的额外字段必须保留');
+    assert.equal(cfg4.plugins['antigravity-context-ring'].enabled, true, '安装后必须启用本插件');
+  } finally {
+    await rm(sandboxRoot, { recursive: true, force: true });
+  }
 });
 
 test('【行为级 7】草稿态 getDraftSnapshot 动态 512.0K / 256.0K / 128.0K / 80.0K 提示与切模型立即刷新', async () => {

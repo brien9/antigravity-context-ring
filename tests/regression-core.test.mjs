@@ -1021,15 +1021,27 @@ test('【回归 12】三道防线体系 (Three-Tier Defense)：跨模型载荷�
   assert.equal(r4.compressionDetected, true, '切换模型后发生的真实 Auto-Compaction 必须精准捕获');
   assert.equal(r4.compressionDrop, 120_000);
 
-  // 5. 测试用例 5（漏洞 2 Edit/Retry 步数倒退）：同模型下非单调步骤导致 Token 减少，防线 1 拦截且不触发压缩
+  // 5. 测试用例 5（漏洞 2 Edit/Retry 步数倒退）：同模型下非单调步骤（stepIndex 10 -> 5）导致 Token 大跌 60K (75%)，防线 1 拦截并重锚定且不触发压缩
   const nonMonotonicSteps = [
     {
+      stepIndex: 10,
       type: StepType.CHECKPOINT,
       metadata: { modelUsage: { model: 'MODEL_PLACEHOLDER_M318', inputTokens: 80_000, outputTokens: 500 } }
+    },
+    {
+      stepIndex: 5,
+      type: StepType.CHECKPOINT,
+      metadata: { modelUsage: { model: 'MODEL_PLACEHOLDER_M318', inputTokens: 20_000, outputTokens: 500 } }
+    },
+    {
+      stepIndex: 6,
+      type: StepType.CHECKPOINT,
+      metadata: { modelUsage: { model: 'MODEL_PLACEHOLDER_M318', inputTokens: 25_000, outputTokens: 500 } }
     }
   ];
-  const r5Before = processTrajectorySteps(nonMonotonicSteps);
-  assert.equal(r5Before.compressionDetected, false);
+  const r5Rewind = processTrajectorySteps(nonMonotonicSteps);
+  assert.equal(r5Rewind.compressionDetected, false, 'stepIndex 倒退触发防线 1 重锚定，绝不能误报压缩，且次轮增长不得产生延迟误报');
+  assert.equal(r5Rewind.compressionDrop, 0);
 
   // 6. 测试用例 6（中间步缺失 model 字段）：继承上一有效模型，不被误判为模型切换
   const missingModelSteps = [
@@ -1187,7 +1199,7 @@ test('【回归 15】会话识别失败不得伪装成新草稿 0%', () => {
   assert.match(widgetSource, /return isCompressed \? '#a78bfa' : 'var\(--ring-bar\)';/, 'getRingColor 常规低位态必须返回 var(--ring-bar)');
   // 4. 草稿态轮询去 force 并对齐 tooltip 命中 diff 守卫
   assert.match(widgetSource, /tooltip:\s*'新会话 · 0\.0K \/ 256\.0K 上下文未占用'/s, 'DRAFT_SNAPSHOT tooltip 必须对齐');
-  assert.match(widgetSource, /if \(isDraftView\(inst\.box, totalPanes\)\) \{\s*inst\.lastConversationId = null;\s*inst\.consecutiveFailures = 0;\s*updatePaneView\(inst, getDraftSnapshot\([^)]*\)\);\s*scheduleNextPaneSync\(inst, 5000\);/s, '草稿态轮询去 force 并保留 currentData');
+  assert.match(widgetSource, /if \(isDraftView\(inst\.box, totalPanes\)\) \{\s*inst\.lastConversationId = null;\s*inst\.consecutiveFailures = 0;(?:\s*inst\.rpcCooldown(?:Until|Cid) = [^;]+;)*\s*updatePaneView\(inst, getDraftSnapshot\([^)]*\)\);\s*scheduleNextPaneSync\(inst, 5000\);/s, '草稿态轮询去 force 并保留 currentData');
 });
 
 test('【回归 16】PowerShell 配置更新必须兼容已存在的空插件对象 {}', () => {

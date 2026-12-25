@@ -10,6 +10,9 @@
   "license": "MIT",
   "author": "brien9",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "keywords": [
     "google-antigravity",
     "antigravity",
@@ -23,6 +26,6 @@
     "zero-invasion"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test --test-concurrency=4"
   }
 }

@@ -138,6 +138,7 @@ function createHarness({
     closest: (sel) => (sel === '[data-testid="agent-input-box"]' ? box : null)
   };
 
+  const windowListeners = new Map();
   globalThis.location = { pathname: locationPath };
   globalThis.window = {
     top: null,
@@ -148,8 +149,19 @@ function createHarness({
         return getSnapshot(...args);
       }
     },
-    addEventListener() {},
-    removeEventListener() {}
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+      windowListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(evt) {
+      const listeners = windowListeners.get(evt?.type);
+      if (listeners) {
+        for (const fn of Array.from(listeners)) fn(evt);
+      }
+    }
   };
   globalThis.window.top = globalThis.window;
   globalThis.document = {
@@ -437,12 +449,36 @@ test('【最终封板 12】尾部窗口气泡去重实测：在常规、临界�
       isWindowed: true,
       stepCount: 5000,
       totalSteps: 6000,
+      lastStepIndex: 5999,
       tooltip: '92.0% · 235.5K / 256.0K 接近截断 · 长会话尾部 5000/6000 步'
     };
-    // 触发页面刷新同步
-    if (globalThis.window) {
-      globalThis.window.dispatchEvent?.({ type: 'focus' });
-    }
+    globalThis.window.dispatchEvent({ type: 'focus' });
+    await new Promise((r) => setTimeout(r, 60));
+    tip = h.getShadowText('tooltip-text');
+    assert.ok(tip.includes('接近截断'), `临界分支应渲染接近截断提示，实际: ${tip}`);
+    const matchesB = tip.match(/长会话尾部/g) || [];
+    assert.equal(matchesB.length, 1, `临界分支下长会话尾部标记必须恰好出现一次，实际: ${tip}`);
+
+    // 场景 C: 压缩分支 (compressionDetected: true) 时长会话尾部后缀同样恰好出现一次
+    snapToReturn = {
+      ready: true,
+      ratio: 0.55,
+      used: 140800,
+      limit: 256000,
+      isWindowed: true,
+      compressionDetected: true,
+      compressionDrop: 45000,
+      stepCount: 5000,
+      totalSteps: 6000,
+      lastStepIndex: 6000,
+      tooltip: '55.0% · 140.8K / 256.0K 上下文已压缩 释放 45.0K · 长会话尾部 5000/6000 步'
+    };
+    globalThis.window.dispatchEvent({ type: 'focus' });
+    await new Promise((r) => setTimeout(r, 60));
+    tip = h.getShadowText('tooltip-text');
+    assert.ok(tip.includes('上下文已压缩'), `压缩分支应渲染上下文已压缩提示，实际: ${tip}`);
+    const matchesC = tip.match(/长会话尾部/g) || [];
+    assert.equal(matchesC.length, 1, `压缩分支下长会话尾部标记必须恰好出现一次，实际: ${tip}`);
   } finally {
     h.cleanup();
   }

@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import http from 'node:http';
+import { packageZip } from '../manage.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = process.cwd();
-const DIST_ZIP = join(ROOT, 'dist', 'antigravity-context-ring-v1.1.5.zip');
+const PLUGIN_META = JSON.parse(await readFile(join(ROOT, 'plugin.json'), 'utf8'));
+const DIST_ZIP = join(ROOT, 'dist', `antigravity-context-ring-v${PLUGIN_META.version}.zip`);
 const SANDBOX = join(ROOT, 'dist', 'clean_test_sandbox');
 const TEST_TARGET_DIR = join(SANDBOX, 'installed_plugin');
 const TEST_CONFIG_FILE = join(SANDBOX, 'test_config.json');
@@ -29,6 +31,10 @@ test('【分发包端到端干净环境实测】ZIP 解压 -> 独立安装 -> �
     return;
   }
 
+  // 新克隆仓库中 dist/ 被 gitignore，若分发包尚未生成则自动构建，保证干净克隆直接运行 npm test 可通过
+  if (!existsSync(DIST_ZIP)) {
+    await packageZip();
+  }
   assert.ok(existsSync(DIST_ZIP), '发布包 ZIP 文件必须存在');
 
   // 0. 启动一个无辜的第三方用户 Node 进程，作为误杀校验哨兵
@@ -46,7 +52,7 @@ test('【分发包端到端干净环境实测】ZIP 解压 -> 独立安装 -> �
     // 初始化一个虚拟 config.json
     await writeFile(TEST_CONFIG_FILE, JSON.stringify({ plugins: {} }, null, 2), 'utf8');
 
-    const unzipCmd = `Expand-Archive -Path "${DIST_ZIP}" -DestinationPath "${SANDBOX}" -Force`;
+    const unzipCmd = `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${DIST_ZIP.replace(/'/g, "''")}', '${SANDBOX.replace(/'/g, "''")}')`;
     await execFileAsync('powershell', ['-NoProfile', '-Command', unzipCmd]);
 
     // 2. 验证解压出的内容完整性
@@ -59,6 +65,8 @@ test('【分发包端到端干净环境实测】ZIP 解压 -> 独立安装 -> �
       'uninstall.sh',
       'manage.mjs',
       'README.md',
+      'README_EN.md',
+      'LICENSE',
       'sidecars/ring/main.mjs',
       'sidecars/ring/runtime-bridge.mjs',
       'sidecars/ring/context-calculator.mjs',
@@ -172,6 +180,8 @@ test('【分发包端到端干净环境实测】ZIP 解压 -> 独立安装 -> �
     await new Promise(r => setTimeout(r, 800));
 
     // 6. 严苛断言：
+    // - 卸载脚本必须已终止目标 Sidecar 进程（真实断言进程死亡，而非靠 finally 兜底杀掉）
+    assert.equal(isPidAlive(sidecarPid), false, '卸载后目标 Sidecar 进程必须已被 uninstall.ps1 精准终止');
     // - 插件目录必须已被物理移除
     assert.equal(existsSync(TEST_TARGET_DIR), false, '卸载后插件目录必须已被完全移除');
     // - 用户无辜进程绝不能被误杀！
