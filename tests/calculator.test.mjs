@@ -633,10 +633,8 @@ test('model-limits: 新内部模型别名、容量角标后缀剥离、Claude 4 
     assert.equal(isCatalogedModel(id), true, `${id} 必须识别为已编目模型`);
   }
 
-  // 1b. Flash / Worker / Claude 5.5 别名与 UI 1M/256K 角标剥离映射为 256K 且精确编目
+  // 1b. Flash / Claude 5.5 别名与 UI 1M/256K 角标剥离映射为 256K 且精确编目（M669 / gemini-flash-worker-agy 已在 v2.43.1 升至 512K）
   for (const id of [
-    'gemini-flash-worker-agy',
-    'Gemini Flash',
     'gemini-3.8-flash-tiered',
     'gemini-3.5-flash-lite',
     'Claude Opus 5.5 Extra · 1M',
@@ -644,6 +642,11 @@ test('model-limits: 新内部模型别名、容量角标后缀剥离、Claude 4 
     'Claude Opus 5.5 (High) (1M)',
   ]) {
     assert.equal(getPlatformTruncationLimit(id), 256_000, `${id} 必须映射为 256K`);
+    assert.equal(isKnownModel(id), true, `${id} 必须识别为已知模型`);
+    assert.equal(isCatalogedModel(id), true, `${id} 必须识别为已编目模型`);
+  }
+  for (const id of ['gemini-flash-worker-agy', 'Gemini Flash']) {
+    assert.equal(getPlatformTruncationLimit(id), 512_000, `${id} (M669) 在 v2.43.1 已升级映射为 512K`);
     assert.equal(isKnownModel(id), true, `${id} 必须识别为已知模型`);
     assert.equal(isCatalogedModel(id), true, `${id} 必须识别为已编目模型`);
   }
@@ -946,5 +949,58 @@ test('Antigravity v2.35.2 线上模型枚举对齐: M681 / M667 / Carbon M427-M4
 
   for (const orch of ['MODEL_PLACEHOLDER_M681', 'MODEL_PLACEHOLDER_M667', 'MODEL_PLACEHOLDER_M537']) {
     assert.equal(isPlanExecutePartnerModel(orch, 'MODEL_PLACEHOLDER_M525'), true, `${orch} 与 M525 应识别为 Plan-Execute 搭档`);
+  }
+});
+
+test('Antigravity v2.43.1 模型同步: Gemini Helium (M556-M559) 512K、去“4”品牌别名、中文档位归一化与 Orchestrator-Helium 搭档', () => {
+  for (const id of [
+    'MODEL_PLACEHOLDER_M556',
+    'MODEL_PLACEHOLDER_M557',
+    'MODEL_PLACEHOLDER_M558',
+    'MODEL_PLACEHOLDER_M559',
+    'MODEL_PLACEHOLDER_M471',
+    'MODEL_PLACEHOLDER_M573',
+    'MODEL_PLACEHOLDER_M669',
+    'MODEL_PLACEHOLDER_M736',
+    'MODEL_PLACEHOLDER_M737',
+    'gemini-helium-high',
+    'gemini-helium-medium',
+    'gemini-helium-low',
+    'gemini-helium-xhigh',
+    'Gemini Helium (High)',
+    'Gemini Helium (Medium)',
+    'Gemini Helium (Low)',
+    'Gemini Helium (XHigh)',
+    'Gemini Helium 高',
+    'Gemini Helium 超高',
+    'Gemini Neon (Medium)',
+    'Gemini Neon 中',
+    'Gemini Carbon (High)',
+    'Gemini Carbon 高',
+    'Gemini Hydrogen (Low)',
+    'Gemini Hydrogen 低',
+    'Orchestrator Gemini Neon 高',
+    'Orchestrator (Neon)',
+    'Orchestrator (Carbon)'
+  ]) {
+    assert.equal(getPlatformTruncationLimit(id), 512_000, `${id} 必须映射为 512K`);
+    assert.equal(isKnownModel(id), true, `${id} 必须识别为已知模型`);
+    assert.equal(isCatalogedModel(id), true, `${id} 必须已完成精确编目`);
+  }
+
+  assert.equal(resolveModelFamilyKey('MODEL_PLACEHOLDER_M556'), 'FAMILY_HELIUM');
+  assert.equal(resolveModelFamilyKey('Gemini Helium (Medium)'), 'FAMILY_HELIUM');
+  assert.equal(resolveModelFamilyKey('Gemini Helium 超高'), 'FAMILY_HELIUM');
+  assert.equal(resolveModelFamilyKey('MODEL_PLACEHOLDER_M573'), 'FAMILY_ORCHESTRATOR');
+  assert.equal(resolveModelFamilyKey('MODEL_PLACEHOLDER_M736'), 'FAMILY_CARBON');
+  assert.equal(isSameModelFamily('MODEL_PLACEHOLDER_M556', 'Gemini Helium 高'), true);
+  assert.equal(isSameModelFamily('MODEL_PLACEHOLDER_M533', 'Gemini Neon 中'), true);
+  assert.equal(isSameModelFamily('MODEL_PLACEHOLDER_M556', 'Gemini Neon 高'), false);
+
+  for (const orch of ['MODEL_PLACEHOLDER_M537', 'MODEL_PLACEHOLDER_M667', 'MODEL_PLACEHOLDER_M573', 'Orchestrator Gemini Neon 高']) {
+    for (const exec of ['MODEL_PLACEHOLDER_M556', 'MODEL_PLACEHOLDER_M557', 'MODEL_PLACEHOLDER_M558', 'MODEL_PLACEHOLDER_M559', 'gemini-helium-medium']) {
+      assert.equal(isPlanExecutePartnerModel(orch, exec), true, `${orch} 与 ${exec} 应识别为 Plan-Execute 搭档`);
+      assert.equal(isCompatibleRuntimeModel(orch, exec), true, `${orch} 与 ${exec} 运行时上下文应兼容`);
+    }
   }
 });

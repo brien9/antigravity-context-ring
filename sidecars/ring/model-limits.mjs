@@ -27,8 +27,32 @@ export const PLATFORM_CONTEXT_LIMITS = {
   'MODEL_PLACEHOLDER_M536': 512_000,
   // Orchestrator (Neon) (512K - 随 Neon 家族对齐)
   'MODEL_PLACEHOLDER_M537': 512_000, // Orchestrator (Neon) (gemini-pro-orchestrator-neon)
-  // Gemini 4 Carbon (512K - 2026-11 Antigravity 平台侧翻倍放开)
-  'MODEL_PLACEHOLDER_M670': 512_000, // Gemini 4 Carbon (gemini-4-carbon)
+  'MODEL_PLACEHOLDER_M573': 512_000, // Orchestrator (Neon) 扩展枚举 (v2.43.1)
+  // Gemini Helium (512K - 2026-12 Antigravity v2.43.1 新增高速执行主力系列，官方映射至 M471 512K)
+  'MODEL_PLACEHOLDER_M556': 512_000, // High (gemini-helium-high)
+  'MODEL_PLACEHOLDER_M557': 512_000, // Medium (gemini-helium-medium)
+  'MODEL_PLACEHOLDER_M558': 512_000, // Low (gemini-helium-low)
+  'MODEL_PLACEHOLDER_M559': 512_000, // XHigh / Extra (gemini-helium-xhigh / gemini-helium-extra)
+  'MODEL_PLACEHOLDER_M560': 512_000,
+  'MODEL_PLACEHOLDER_M561': 512_000,
+  'MODEL_PLACEHOLDER_M562': 512_000,
+  'MODEL_PLACEHOLDER_M568': 512_000,
+  'MODEL_PLACEHOLDER_M569': 512_000,
+  'MODEL_PLACEHOLDER_M570': 512_000,
+  'MODEL_PLACEHOLDER_M571': 512_000,
+  'MODEL_PLACEHOLDER_M572': 512_000,
+  'MODEL_PLACEHOLDER_M471': 512_000, // Canonical M471 profile (512K)
+  'MODEL_PLACEHOLDER_M472': 512_000,
+  'MODEL_PLACEHOLDER_M473': 512_000,
+  'MODEL_PLACEHOLDER_M474': 512_000,
+  'MODEL_PLACEHOLDER_M486': 512_000,
+  'MODEL_PLACEHOLDER_M487': 512_000,
+  'MODEL_PLACEHOLDER_M488': 512_000,
+  'MODEL_PLACEHOLDER_M489': 512_000,
+  'MODEL_PLACEHOLDER_M737': 512_000,
+  // Gemini Carbon (512K - 2026-11 Antigravity 平台侧翻倍放开)
+  'MODEL_PLACEHOLDER_M670': 512_000, // Gemini Carbon (gemini-4-carbon)
+  'MODEL_PLACEHOLDER_M736': 512_000, // Gemini Carbon 扩展枚举 (v2.43.1)
   // 内部 M408 家族 (归属 Gemini 4 Argon 族，512K；其中 M427/M437/M438 为 Gemini 4 Carbon 档位)
   'MODEL_PLACEHOLDER_M408': 512_000,
   'MODEL_PLACEHOLDER_M409': 512_000,
@@ -54,7 +78,7 @@ export const PLATFORM_CONTEXT_LIMITS = {
   'MODEL_PLACEHOLDER_M319': 256_000, // Medium (gemini-3.8-flash-medium)
   'MODEL_PLACEHOLDER_M320': 256_000, // Low (gemini-3.8-flash-low)
   'MODEL_PLACEHOLDER_M322': 256_000,
-  'MODEL_PLACEHOLDER_M669': 256_000, // Orchestrator execution partner (gemini-flash-worker-agy)
+  'MODEL_PLACEHOLDER_M669': 512_000, // Orchestrator execution partner (gemini-flash-worker-agy, v2.43.1 升级至 M471 512K)
   // Gemini 3.7 Flash
   'MODEL_PLACEHOLDER_M298': 256_000,
   'MODEL_PLACEHOLDER_M299': 256_000,
@@ -121,6 +145,12 @@ export const MODEL_ID_ALIASES = {
   'gemini-4-hydrogen-low': 'MODEL_PLACEHOLDER_M527',
   'gemini-4-hydrogen-xhigh': 'MODEL_PLACEHOLDER_M528',
   'gemini-4-hydrogen-extra': 'MODEL_PLACEHOLDER_M528',
+  'gemini-hydrogen': 'MODEL_PLACEHOLDER_M525',
+  'gemini-hydrogen-high': 'MODEL_PLACEHOLDER_M525',
+  'gemini-hydrogen-medium': 'MODEL_PLACEHOLDER_M526',
+  'gemini-hydrogen-low': 'MODEL_PLACEHOLDER_M527',
+  'gemini-hydrogen-xhigh': 'MODEL_PLACEHOLDER_M528',
+  'gemini-hydrogen-extra': 'MODEL_PLACEHOLDER_M528',
   'gemini-4-neon': 'MODEL_PLACEHOLDER_M533',
   'gemini-4-neon-high': 'MODEL_PLACEHOLDER_M532',
   'gemini-4-neon-medium': 'MODEL_PLACEHOLDER_M533',
@@ -128,6 +158,25 @@ export const MODEL_ID_ALIASES = {
   'gemini-4-neon-xhigh': 'MODEL_PLACEHOLDER_M535',
   'gemini-4-neon-extra': 'MODEL_PLACEHOLDER_M535',
   'gemini-4-neon-trial': 'MODEL_PLACEHOLDER_M533',
+  'gemini-neon': 'MODEL_PLACEHOLDER_M533',
+  'gemini-neon-high': 'MODEL_PLACEHOLDER_M532',
+  'gemini-neon-medium': 'MODEL_PLACEHOLDER_M533',
+  'gemini-neon-low': 'MODEL_PLACEHOLDER_M534',
+  'gemini-neon-xhigh': 'MODEL_PLACEHOLDER_M535',
+  'gemini-neon-extra': 'MODEL_PLACEHOLDER_M535',
+  'gemini-neon-trial': 'MODEL_PLACEHOLDER_M533',
+  'gemini-helium': 'MODEL_PLACEHOLDER_M557',
+  'gemini-helium-high': 'MODEL_PLACEHOLDER_M556',
+  'gemini-helium-medium': 'MODEL_PLACEHOLDER_M557',
+  'gemini-helium-low': 'MODEL_PLACEHOLDER_M558',
+  'gemini-helium-xhigh': 'MODEL_PLACEHOLDER_M559',
+  'gemini-helium-extra': 'MODEL_PLACEHOLDER_M559',
+  'gemini-4-helium': 'MODEL_PLACEHOLDER_M557',
+  'gemini-4-helium-high': 'MODEL_PLACEHOLDER_M556',
+  'gemini-4-helium-medium': 'MODEL_PLACEHOLDER_M557',
+  'gemini-4-helium-low': 'MODEL_PLACEHOLDER_M558',
+  'gemini-4-helium-xhigh': 'MODEL_PLACEHOLDER_M559',
+  'gemini-4-helium-extra': 'MODEL_PLACEHOLDER_M559',
   'orchestrator': 'MODEL_PLACEHOLDER_M667',
   'gemini-pro-orchestrator': 'MODEL_PLACEHOLDER_M667',
   'orchestrator-carbon': 'MODEL_PLACEHOLDER_M667',
@@ -160,6 +209,31 @@ export const MODEL_ID_ALIASES = {
   'orchestrator-gemini-4-carbon-low': 'MODEL_PLACEHOLDER_M667',
   'orchestrator-gemini-4-carbon-xhigh': 'MODEL_PLACEHOLDER_M667',
   'orchestrator-gemini-4-carbon-extra': 'MODEL_PLACEHOLDER_M667',
+  'orchestrator-gemini-neon': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-neon-high': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-neon-medium': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-neon-low': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-neon-xhigh': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-neon-extra': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-carbon': 'MODEL_PLACEHOLDER_M667',
+  'orchestrator-gemini-carbon-high': 'MODEL_PLACEHOLDER_M667',
+  'orchestrator-gemini-carbon-medium': 'MODEL_PLACEHOLDER_M667',
+  'orchestrator-gemini-carbon-low': 'MODEL_PLACEHOLDER_M667',
+  'orchestrator-gemini-carbon-xhigh': 'MODEL_PLACEHOLDER_M667',
+  'orchestrator-gemini-carbon-extra': 'MODEL_PLACEHOLDER_M667',
+  'orchestrator-gemini-hydrogen': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-hydrogen-high': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-hydrogen-medium': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-hydrogen-low': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-hydrogen-xhigh': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-hydrogen-extra': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-helium': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-helium': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-helium-high': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-helium-medium': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-helium-low': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-helium-xhigh': 'MODEL_PLACEHOLDER_M537',
+  'orchestrator-gemini-helium-extra': 'MODEL_PLACEHOLDER_M537',
   'gemini-flash-worker-agy': 'MODEL_PLACEHOLDER_M669',
   'gemini-flash': 'MODEL_PLACEHOLDER_M669',
   'gemini-4-carbon': 'MODEL_PLACEHOLDER_M437',
@@ -169,6 +243,12 @@ export const MODEL_ID_ALIASES = {
   'gemini-4-carbon-xhigh': 'MODEL_PLACEHOLDER_M427',
   'gemini-4-carbon-extra': 'MODEL_PLACEHOLDER_M427',
   'gemini-4-carbon-disabled': 'MODEL_PLACEHOLDER_M670',
+  'gemini-carbon': 'MODEL_PLACEHOLDER_M437',
+  'gemini-carbon-low': 'MODEL_PLACEHOLDER_M438',
+  'gemini-carbon-medium': 'MODEL_PLACEHOLDER_M437',
+  'gemini-carbon-high': 'MODEL_PLACEHOLDER_M427',
+  'gemini-carbon-xhigh': 'MODEL_PLACEHOLDER_M427',
+  'gemini-carbon-extra': 'MODEL_PLACEHOLDER_M427',
   'gemini-3.8-flash': 'MODEL_PLACEHOLDER_M319',
   'gemini-3.8-flash-high': 'MODEL_PLACEHOLDER_M318',
   'gemini-3.8-flash-medium': 'MODEL_PLACEHOLDER_M319',
@@ -237,6 +317,7 @@ const KNOWN_MODEL_KEYWORDS = [
   'lite',
   'argon',
   'hydrogen',
+  'helium',
   'neon',
   'carbon',
   'orchestrator',
@@ -262,6 +343,11 @@ export function normalizeModelLookupKey(modelId = '') {
     // 兼容紧凑拼接的中文状态词（如 "Medium新"、"Carbon注意"、"Medium即将下线"）
     .replace(/([a-z0-9])(注意|新|即将下线|即将停用|即将移除)(?=$|[\s_-])/g, '$1 $2')
     .replace(/(^|[\s_-])(注意|新|即将下线|即将停用|即将移除)([a-z0-9])/g, '$1$2 $3')
+    // 兼容 Antigravity v2.43+ 中文 UI 档位词（如 "Gemini Neon 中" / "Orchestrator Gemini Neon 高" / "Gemini Helium 超高"）
+    .replace(/(^|[\s_-])超高(?=$|[\s_-])/g, '$1xhigh')
+    .replace(/(^|[\s_-])高(?=$|[\s_-])/g, '$1high')
+    .replace(/(^|[\s_-])中(?=$|[\s_-])/g, '$1medium')
+    .replace(/(^|[\s_-])低(?=$|[\s_-])/g, '$1low')
     .replace(/[\s_]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
@@ -340,6 +426,7 @@ export function resolveStaticCanonicalKey(modelId = '') {
     if (
       subModel.includes('neon') ||
       subModel.includes('hydrogen') ||
+      subModel.includes('helium') ||
       subModel.includes('gemini-4')
     ) {
       return 'MODEL_PLACEHOLDER_M537';
@@ -513,8 +600,11 @@ export function resolveModelFamilyKey(modelId = '', dynamicAliases = null) {
   const norm = normalizeModelLookupKey(canonical || cleanId);
   if (!norm) return '';
 
-  if (/(?:^|-)m(?:66[78]|681|537)(?=$|-)/.test(norm) || rawNorm.includes('orchestrator') || norm.includes('orchestrator')) {
+  if (/(?:^|-)m(?:66[78]|681|537|573)(?=$|-)/.test(norm) || rawNorm.includes('orchestrator') || norm.includes('orchestrator')) {
     return 'FAMILY_ORCHESTRATOR';
+  }
+  if (/(?:^|-)m(?:55[6-9]|56[0-2]|56[89]|57[0-2]|47[1-4]|48[6-9]|737)(?=$|-)/.test(norm) || norm.includes('helium')) {
+    return 'FAMILY_HELIUM';
   }
   if (/(?:^|-)m(?:52[5-9]|43[2-4])(?=$|-)/.test(norm) || norm.includes('hydrogen')) {
     return 'FAMILY_HYDROGEN';
@@ -525,7 +615,7 @@ export function resolveModelFamilyKey(modelId = '', dynamicAliases = null) {
   if (/(?:^|-)m(?:41[7-9]|40[89]|41[0-3]|42[0-4]|42[89]|43[01])(?=$|-)/.test(norm) || norm.includes('argon')) {
     return 'FAMILY_ARGON';
   }
-  if (/(?:^|-)m(?:670|427|43[78])(?=$|-)/.test(norm) || norm.includes('carbon')) {
+  if (/(?:^|-)m(?:670|427|43[78]|736)(?=$|-)/.test(norm) || norm.includes('carbon')) {
     return 'FAMILY_CARBON';
   }
   if (
@@ -589,12 +679,25 @@ function isOrchestratorExecutionPartner(modelId = '', dynamicAliases = null) {
   const clean = modelId.trim();
   if (!clean) return false;
   const canonical = resolveCanonicalKey(clean, dynamicAliases);
-  if (canonical === 'MODEL_PLACEHOLDER_M669' || canonical === 'MODEL_PLACEHOLDER_M525') return true;
+  if (
+    canonical === 'MODEL_PLACEHOLDER_M669' ||
+    canonical === 'MODEL_PLACEHOLDER_M525' ||
+    canonical === 'MODEL_PLACEHOLDER_M556' ||
+    canonical === 'MODEL_PLACEHOLDER_M557' ||
+    canonical === 'MODEL_PLACEHOLDER_M558' ||
+    canonical === 'MODEL_PLACEHOLDER_M559'
+  ) {
+    return true;
+  }
+  const fam = resolveModelFamilyKey(clean, dynamicAliases);
+  if (fam === 'FAMILY_HELIUM') return true;
   const norm = normalizeModelLookupKey(canonical || clean);
-  return /(?:^|-)m(?:669|525)(?=$|-)/.test(norm) ||
+  return /(?:^|-)m(?:669|52[5-9]|55[6-9]|56[0-2]|56[89]|57[0-2])(?=$|-)/.test(norm) ||
     norm === 'gemini-flash-worker-agy' ||
     norm === 'gemini-flash' ||
-    norm === 'gemini-4-hydrogen-high';
+    norm.startsWith('gemini-helium') ||
+    norm.startsWith('gemini-4-hydrogen') ||
+    norm.startsWith('gemini-hydrogen');
 }
 
 /**

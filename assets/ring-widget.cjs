@@ -168,6 +168,10 @@ var __agRingCacheModule = (function() {
       .replace(/(?:\s*[·•|/:-]\s*|\s+)\d+(?:\.\d+)?\s*[km]b?(?=\s|$|[)）\]])/gi, ' ')
       .replace(/(?:^|(?<![a-zA-Z0-9_-]))(?:leaving\s+soon|new|notice|unavailable|deprecated)(?![a-zA-Z0-9_-])/gi, ' ')
       .replace(/(?:^|(?<=[\s)）\]a-zA-Z0-9低中高])|(?<=\S)(?=(?:新|注意|即将下线|即将停用|即将移除)+$))(?:新|注意|即将下线|即将停用|即将移除)(?=[\s(（\[]|$|(?:新|注意|即将下线|即将停用|即将移除)+$)/g, ' ')
+      .replace(/(^|[\s_-])超高(?=$|[\s_-])/g, '$1xhigh')
+      .replace(/(^|[\s_-])高(?=$|[\s_-])/g, '$1high')
+      .replace(/(^|[\s_-])中(?=$|[\s_-])/g, '$1medium')
+      .replace(/(^|[\s_-])低(?=$|[\s_-])/g, '$1low')
       .trim()
       .toLowerCase()
       .replace(/[()（）[\]_/\s.:·•|]+/g, '-')
@@ -261,7 +265,8 @@ var __agRingCacheModule = (function() {
   function resolveClientModelFamily(raw) {
     const norm = normalizeClientModelKey(typeof raw === 'string' ? raw : '');
     if (!norm) return '';
-    if (norm.includes('orchestrator') || /(?:^|-)m(?:66[78]|681|537)(?=$|-)/.test(norm)) return 'orchestrator';
+    if (norm.includes('orchestrator') || /(?:^|-)m(?:66[78]|681|537|573)(?=$|-)/.test(norm)) return 'orchestrator';
+    if (norm.includes('helium') || /(?:^|-)m(?:55[6-9]|56[0-2]|56[89]|57[0-2]|47[1-4]|48[6-9]|737)(?=$|-)/.test(norm)) return 'helium';
     if (norm.includes('hydrogen') || /(?:^|-)m(?:52[5-9]|43[2-4])(?=$|-)/.test(norm)) return 'hydrogen';
     if (norm.includes('neon') || /(?:^|-)m53[0-6](?=$|-)/.test(norm)) return 'neon';
     if (
@@ -270,7 +275,7 @@ var __agRingCacheModule = (function() {
     ) {
       return 'argon';
     }
-    if (norm.includes('carbon') || /(?:^|-)m(?:670|427|43[78])(?=$|-)/.test(norm)) return 'carbon';
+    if (norm.includes('carbon') || /(?:^|-)m(?:670|427|43[78]|736)(?=$|-)/.test(norm)) return 'carbon';
     if (
       /(?:^|-)m(?:31[7-9]|32[0-2]|669|124|301)(?=$|-)/.test(norm) ||
       norm.includes('3-8-flash') ||
@@ -352,15 +357,15 @@ var __agRingCacheModule = (function() {
       }
     }
 
-    // 1. Gemini 4 全系列 (512K - 2026-11 Antigravity 平台侧翻倍放开):
-    //    Neon / Hydrogen / Argon / Carbon / Orchestrator (Gemini 4 Neon/Hydrogen/Argon/Carbon) 及对应内部 M408~M438 / M525~M537 / M667~M668 / M670 / M681
+    // 1. Gemini 4 / 512K 旗舰全系列 (Neon / Helium / Hydrogen / Argon / Carbon / Orchestrator 及对应官方 512K M 枚举):
     const isGemini4Series =
       lower.includes('neon') ||
+      lower.includes('helium') ||
       lower.includes('hydrogen') ||
       lower.includes('argon') ||
       lower.includes('carbon') ||
       /(?:^|[^a-z0-9])gemini[-_\s]?4(?=$|[^0-9])/.test(lower) ||
-      /(?:^|[^a-z0-9])m(?:40[89]|41[0-3]|41[7-9]|42[0-4]|42[7-9]|43[0-4]|43[78]|52[5-9]|53[0-7]|66[78]|670|681)(?=$|[^0-9])/.test(lower);
+      /(?:^|[^a-z0-9])m(?:40[89]|41[0-3]|41[7-9]|42[0-4]|42[7-9]|43[0-4]|43[78]|47[1-4]|48[6-9]|52[5-9]|53[0-7]|55[6-9]|56[0-2]|56[89]|57[0-3]|66[7-9]|670|681|73[67])(?=$|[^0-9])/.test(lower);
     const hasExplicitNonGemini4OrchestratorBase =
       lower.includes('orchestrator') &&
       !isGemini4Series &&
@@ -830,7 +835,11 @@ function installAgContextRingWidget() {
     if (text && !/^\d+\s+models?\s+selected$/i.test(text)) return text;
     const aria = (typeof el.getAttribute === 'function' ? (el.getAttribute('aria-label') || '') : '').trim();
     const cleanedAria = aria.replace(/^(?:选择模型|select model)\s*[:：-]?\s*/i, '').trim();
-    const normalizedAria = stripModelHintBadges(cleanedAria.replace(/^,\s*current\s*[:：-]?\s*/i, '').trim());
+    const strippedAria = cleanedAria
+      .replace(/^[,，]\s*(?:当前|current)\s*[:：-]?\s*/i, '')
+      .replace(/[。.]\s*(?:适用于|Applies to)\b[\s\S]*$/i, '')
+      .trim();
+    const normalizedAria = stripModelHintBadges(strippedAria);
     return /^\d+\s+models?\s+selected$/i.test(normalizedAria) ? '' : normalizedAria;
   }
 

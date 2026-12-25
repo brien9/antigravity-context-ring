@@ -1726,6 +1726,47 @@ test('【前端 v2.35 模型对齐】支持 Leaving Soon / 即将下线角标剥
   assert.equal(resolveClientModelFamily('Gemini 4 Carbon Medium New'), 'carbon');
 });
 
+test('【前端 v2.43.1 模型对齐】支持 Gemini Helium (M556-M559) 512K、去“4”品牌命名与中文 UI 档位词归一化', () => {
+  const {
+    inferClientModelLimit,
+    resolveClientModelFamily,
+    normalizeClientModelKey,
+    clearClientModelLimits
+  } = installAgContextRingWidget;
+  clearClientModelLimits();
+
+  assert.equal(normalizeClientModelKey('Gemini Neon 中'), 'gemini-neon-medium');
+  assert.equal(normalizeClientModelKey('Gemini Helium 高'), 'gemini-helium-high');
+  assert.equal(normalizeClientModelKey('Gemini Helium 超高'), 'gemini-helium-xhigh');
+  assert.equal(normalizeClientModelKey('Orchestrator Gemini Neon 高'), 'orchestrator-gemini-neon-high');
+
+  for (const hint of [
+    'Gemini Helium (High)',
+    'Gemini Helium (Medium)',
+    'Gemini Helium (Low)',
+    'Gemini Helium (XHigh)',
+    'Gemini Helium 高',
+    'Gemini Helium 中',
+    'Gemini Neon 中',
+    'Gemini Carbon 高',
+    'Orchestrator Gemini Neon 高',
+    'MODEL_PLACEHOLDER_M556',
+    'MODEL_PLACEHOLDER_M559',
+    'MODEL_PLACEHOLDER_M471',
+    'MODEL_PLACEHOLDER_M573',
+    'MODEL_PLACEHOLDER_M669',
+    'MODEL_PLACEHOLDER_M736'
+  ]) {
+    assert.equal(inferClientModelLimit(hint), 512_000, `${hint} 应推导出 512K`);
+  }
+
+  assert.equal(resolveClientModelFamily('Gemini Helium 高'), 'helium');
+  assert.equal(resolveClientModelFamily('MODEL_PLACEHOLDER_M557'), 'helium');
+  assert.equal(resolveClientModelFamily('Orchestrator Gemini Neon 高'), 'orchestrator');
+  assert.equal(resolveClientModelFamily('MODEL_PLACEHOLDER_M573'), 'orchestrator');
+  assert.equal(resolveClientModelFamily('MODEL_PLACEHOLDER_M736'), 'carbon');
+});
+
 test('【v2.35 Scoped Token 离线自愈】后端 RPC 不可用时无缝直读 Fiber contextWindowUsage、自学习上限、拒绝跨会话串台并冷却止损', async () => {
   const { inferClientModelLimit, clearClientModelLimits } = installAgContextRingWidget;
   const CID_MAIN = 'aaaa1111-2222-3333-4444-555566667777';
